@@ -1,0 +1,242 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
+import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
+import { contract } from "./contract.js";
+
+type SnapshotMeta = {
+  cameraPosition: number[];
+  cameraTarget: number[];
+  boundingBox?: { min: number[]; max: number[] };
+  vertexCount?: number;
+  triangleCount?: number;
+  materialColors?: { name: string; hex: string }[];
+};
+
+type ModelEntry = {
+  id: string;
+  name: string;
+  format: string;
+  sizeBytes: number;
+  openedAt: string;
+  stored: boolean;
+  filePath?: string;
+  snapshotIds: string[];
+};
+
+type Registry = { version: 1; models: ModelEntry[] };
+
+const DEFAULT_MAX_UPLOAD_MIB = 6;
+const DEFAULT_MAX_SNAPSHOT_MIB = 2;
+
+function stateRoot(): string {
+  return path.join(resolveStateDir(), "model3d");
+}
+
+function registryPath(): string {
+  return path.join(stateRoot(), "registry.json");
+}
+
+function ensureDirs(): void {
+  const root = stateRoot();
+  fs.mkdirSync(path.join(root, "snapshots"), { recursive: true });
+  fs.mkdirSync(path.join(root, "models"), { recursive: true });
+}
+
+function readRegistry(): Registry {
+  try {
+    const raw = fs.readFileSync(registryPath(), "utf8");
+    const parsed = JSON.parse(raw) as Registry;
+    if (parsed?.version === 1 && Array.isArray(parsed.models)) {
+      return parsed;
+    }
+  } catch {
+    // missing or corrupt registry: start fresh (file is backed up separately if declared)
+  }
+  return { version: 1, models: [] };
+}
+
+function writeRegistry(registry: Registry): void {
+  ensureDirs();
+  const tmp = `${registryPath()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(registry, null, 2));
+  fs.renameSync(tmp, registryPath());
+}
+
+function newId(): string {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function safeName(name: string): string {
+  return name.replace(/[^\w.-]+/g, "_").slice(0, 120);
+}
+
+function capFromConfig(api: { pluginConfig?: Record<string, unknown> }, key: string, fallback: number): number {
+  const value = api.pluginConfig?.[key];
+  return typeof value === "number" && value > 0 ? value : fallback;
+}
+
+export default defineFeaturePlugin({
+  contract,
+  name: "Model 3D Viewer",
+  description:
+    "Three.js 3D model viewer for OpenClaw: open glTF/GLB/OBJ/STL/PLY/FBX models locally in the browser panel, send a framed view to chat so the agent can look at it, and keep a server-side registry of opened models.",
+  setup(api) {
+    ensureDirs();
+    const maxUploadBytes = capFromConfig(api, "maxUploadMiB", DEFAULT_MAX_UPLOAD_MIB) * 1024 * 1024;
+    const maxSnapshotBytes = capFromConfig(api, "maxSnapshotMiB", DEFAULT_MAX_SNAPSHOT_MIB) * 1024 * 1024;
+
+    function findOrCreateByName(registry: Registry, name: string, format: string, sizeBytes: number): ModelEntry {
+      const existing = registry.models.find((m) => m.name === name && m.format === format);
+      if (existing) return existing;
+      const entry: ModelEntry = {
+        id: newId(),
+        name,
+        format,
+        sizeBytes,
+        openedAt: new Date().toISOString(),
+        stored: false,
+        snapshotIds: [],
+      };
+      registry.models.push(entry);
+      return entry;
+    }
+
+    return {
+      "models.list": () => {
+        const registry = readRegistry();
+        const models = [...registry.models]
+          .sort((a, b) => a.openedAt.localeCompare(b.openedAt))
+          .map((m) => ({
+            id: m.id,
+            name: m.name,
+            format: m.format,
+            sizeBytes: m.sizeBytes,
+            openedAt: m.openedAt,
+            stored: m.stored,
+            snapshots: m.snapshotIds.length,
+            filePath: m.filePath,
+          }));
+        return { models };
+      },
+
+      "model.latest": (input) => {
+        const registry = readRegistry();
+        const target = input.modelId
+          ? registry.models.find((m) => m.id === input.modelId)
+          : [...registry.models].sort((a, b) => a.openedAt.localeCompare(b.openedAt)).at(-1);
+        if (!target) {
+          return {
+            found: false,
+            message: "No 3D model registered yet. Open one in the 3D Viewer panel first.",
+          };
+        }
+        const lastSnapshot = target.snapshotIds.at(-1);
+        if (!lastSnapshot) {
+          return {
+            found: false,
+            modelId: target.id,
+            message:
+              "Model is registered but no snapshot was captured yet. Ask the user to frame the view and click 'Send view' in the 3D Viewer panel.",
+          };
+        }
+        const pngPath = path.join(stateRoot(), "snapshots", `${lastSnapshot}.png`);
+        const metaPath = path.join(stateRoot(), "snapshots", `${lastSnapshot}.json`);
+        let metadata: SnapshotMeta | undefined;
+        try {
+          metadata = JSON.parse(fs.readFileSync(metaPath, "utf8")) as SnapshotMeta;
+        } catch {
+          // snapshot file may exist without metadata; still return the path
+        }
+        if (!fs.existsSync(pngPath)) {
+          return { found: false, modelId: target.id, message: "Snapshot file is missing from state; it may have been cleaned up." };
+        }
+        return { found: true, modelId: target.id, snapshotPath: pngPath, metadata };
+      },
+
+      "model.register": (input) => {
+        const registry = readRegistry();
+        const entry = findOrCreateByName(registry, input.name, input.format, input.sizeBytes);
+        writeRegistry(registry);
+        return { ok: true, modelId: entry.id };
+      },
+
+      "model.upload": (input) => {
+        const buffer = Buffer.from(input.dataBase64, "base64");
+        if (buffer.length === 0) {
+          return { ok: false, modelId: "", stored: false, error: "Empty or invalid base64 payload." };
+        }
+        if (buffer.length > maxUploadBytes) {
+          return {
+            ok: false,
+            modelId: "",
+            stored: false,
+            error: `File is ${(buffer.length / 1024 / 1024).toFixed(1)} MiB, above the ${Math.round(maxUploadBytes / 1024 / 1024)} MiB server storage cap. Keep it local or raise maxUploadMiB in plugin config.`,
+          };
+        }
+        const registry = readRegistry();
+        const entry = findOrCreateByName(registry, input.name, input.format, input.sizeBytes || buffer.length);
+        const filePath = path.join(stateRoot(), "models", `${entry.id}.${safeName(input.format)}`);
+        fs.writeFileSync(filePath, buffer);
+        entry.stored = true;
+        entry.filePath = filePath;
+        entry.sizeBytes = buffer.length;
+        writeRegistry(registry);
+        return { ok: true, modelId: entry.id, stored: true };
+      },
+
+      "model.snapshot.submit": (input) => {
+        const buffer = Buffer.from(input.pngBase64, "base64");
+        if (buffer.length === 0) {
+          return { ok: false, modelId: "", snapshotPath: "", error: "Empty or invalid PNG payload." };
+        }
+        if (buffer.length > maxSnapshotBytes) {
+          return {
+            ok: false,
+            modelId: "",
+            snapshotPath: "",
+            error: `Snapshot is ${(buffer.length / 1024 / 1024).toFixed(1)} MiB, above the ${Math.round(maxSnapshotBytes / 1024 / 1024)} MiB cap.`,
+          };
+        }
+        const registry = readRegistry();
+        const entry = findOrCreateByName(registry, input.name, input.format, input.metadata.vertexCount ? 0 : 0);
+        const snapshotId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        const pngPath = path.join(stateRoot(), "snapshots", `${snapshotId}.png`);
+        const metaPath = path.join(stateRoot(), "snapshots", `${snapshotId}.json`);
+        fs.writeFileSync(pngPath, buffer);
+        fs.writeFileSync(metaPath, JSON.stringify(input.metadata));
+        entry.snapshotIds.push(snapshotId);
+        entry.openedAt = new Date().toISOString();
+        writeRegistry(registry);
+        return { ok: true, modelId: entry.id, snapshotPath: pngPath };
+      },
+
+      "model.remove": (input) => {
+        const registry = readRegistry();
+        const index = registry.models.findIndex((m) => m.id === input.modelId);
+        if (index === -1) return { ok: true, removed: false };
+        const entry = registry.models[index];
+        for (const snapshotId of entry.snapshotIds) {
+          for (const ext of ["png", "json"]) {
+            const file = path.join(stateRoot(), "snapshots", `${snapshotId}.${ext}`);
+            try {
+              fs.rmSync(file, { force: true });
+            } catch {
+              // best effort cleanup
+            }
+          }
+        }
+        if (entry.filePath) {
+          try {
+            fs.rmSync(entry.filePath, { force: true });
+          } catch {
+            // best effort cleanup
+          }
+        }
+        registry.models.splice(index, 1);
+        writeRegistry(registry);
+        return { ok: true, removed: true };
+      },
+    };
+  },
+});

@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Model 3D Viewer — demo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101418; }
+  #view { position: fixed; inset: 0; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hud { position: fixed; top: 10px; left: 12px; color: #9ab8d0; font: 13px/1.4 monospace; background: rgba(16,20,24,.7); padding: 6px 10px; border-radius: 6px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="view"></div>
+<div id="hud">Model 3D Viewer demo — loading Duck.glb…</div>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const view = document.getElementById("view");
+const hud = document.getElementById("hud");
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 2000);
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+view.append(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+camera.position.set(3.4, 2.6, 4.6);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x111111, 1.0));
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
+keyLight.position.set(5, 8, 5);
+scene.add(keyLight);
+scene.add(new THREE.GridHelper(12, 24));
+
+function resize() {
+  const width = view.clientWidth || 800;
+  const height = view.clientHeight || 600;
+  renderer.setSize(width, height, false);
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(view);
+resize();
+
+const response = await fetch("Duck.glb");
+const buffer = await response.arrayBuffer();
+new GLTFLoader().parse(buffer, "", (gltf) => {
+  const model = gltf.scene;
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new THREE.Vector3());
+  const scale = 4 / (Math.max(size.x, size.y, size.z) || 1);
+  model.scale.setScalar(scale);
+  model.position.sub(box.getCenter(new THREE.Vector3()).multiplyScalar(scale));
+  scene.add(model);
+  let vertices = 0;
+  let triangles = 0;
+  model.traverse((object) => {
+    if (!object.isMesh) return;
+    const geometry = object.geometry;
+    vertices += geometry.getAttribute("position").count;
+    const index = geometry.getIndex();
+    triangles += (index ? index.count : geometry.getAttribute("position").count) / 3;
+  });
+  hud.textContent = `Duck.glb · ${vertices.toLocaleString()} vertices · ${Math.round(triangles).toLocaleString()} triangles · Three.js viewer stack OK`;
+  controls.target.set(0, 0, 0);
+});
+
+function tick() {
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+tick();
+</script>
+</body>
+</html>

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Model 3D Viewer — tour</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0e13; overflow: hidden; }
+  #view { position: fixed; inset: 0; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hud { position: fixed; top: 12px; left: 14px; color: #9ab8d0; font: 13px/1.5 monospace; background: rgba(16,20,24,.75); padding: 6px 12px; border-radius: 6px; max-width: 70%; }
+  #caption { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); color: #e8f2fa; font: 600 20px/1.3 system-ui, sans-serif; background: rgba(10,14,20,.78); padding: 10px 22px; border-radius: 10px; border: 1px solid rgba(120,180,255,.25); white-space: nowrap; }
+  #caption.hidden { display: none; }
+  #toast { position: fixed; top: 60px; left: 50%; transform: translateX(-50%); color: #0b0e13; font: 700 16px/1.3 system-ui, sans-serif; background: #7dd3fc; padding: 8px 18px; border-radius: 8px; }
+  #toast.hidden { display: none; }
+  .card { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: #e8f2fa; font-family: system-ui, sans-serif; }
+  .card h1 { font-size: 54px; margin: 0; letter-spacing: -1px; }
+  .card h2 { font-size: 22px; font-weight: 400; color: #9ab8d0; margin: 0; }
+  .card .pill { font: 14px monospace; color: #7dd3fc; background: rgba(125,211,252,.08); border: 1px solid rgba(125,211,252,.35); padding: 8px 16px; border-radius: 8px; }
+  .card.hidden { display: none; }
+  #chatcard { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; font-family: system-ui, sans-serif; }
+  #chatcard.hidden { display: none; }
+  .bubble { max-width: 640px; padding: 14px 20px; border-radius: 14px; font-size: 17px; line-height: 1.45; }
+  .bubble.user { align-self: center; background: rgba(125,211,252,.12); border: 1px solid rgba(125,211,252,.4); color: #e8f2fa; }
+  .bubble.agent { align-self: center; background: rgba(34,197,94,.10); border: 1px solid rgba(34,197,94,.4); color: #d7f5e3; }
+  .bubble img { display: block; width: 320px; height: auto; border-radius: 10px; margin: 8px 0; border: 1px solid rgba(255,255,255,.15); }
+  .bubble .meta { font: 12px monospace; color: #8aa8c0; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="view"></div>
+<div id="hud" class="hidden"></div>
+<div id="caption" class="hidden"></div>
+<div id="toast" class="hidden"></div>
+
+<div id="intro" class="card hidden">
+  <h1>Model 3D Viewer</h1>
+  <h2>OpenClaw plugin · native Control UI panel · Three.js</h2>
+  <div class="pill">glTF · GLB · OBJ · STL · PLY · FBX</div>
+</div>
+
+<div id="snapshotcard" class="card hidden">
+  <h1 style="font-size:30px;margin:0">Agent vision loop</h1>
+  <div id="chatcard" style="position:static">
+    <div class="bubble user">Lelio&nbsp;: « regarde le modèle » 🦆</div>
+    <div class="bubble agent">
+      <img id="snapshotimg" alt="snapshot" />
+      <div>Snapshot PNG du canvas envoyé au Gateway via <span class="meta">model.snapshot.submit</span>. L'agent le lit avec sa vision : un duck, <span class="meta">2 399 vertices · 4 212 triangles</span> — vu et décrit comme toi.</div>
+    </div>
+  </div>
+</div>
+
+<div id="outro" class="card hidden">
+  <h1 style="font-size:40px">Model 3D Viewer</h1>
+  <h2>Import local · gizmos · couleurs · wireframe · undo/redo · snapshots pour l'agent</h2>
+  <div class="pill">npm run build &amp;&amp; openclaw plugins install .</div>
+  <div class="pill">github.com/Lel313/openclaw-model3d-viewer · MIT</div>
+</div>
+
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { TransformControls } from "three/addons/controls/TransformControls.js";
+
+const view = document.getElementById("view");
+const hud = document.getElementById("hud");
+const captionEl = document.getElementById("caption");
+const toastEl = document.getElementById("toast");
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, 1280 / 720, 0.1, 2000);
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(1280, 720, false);
+view.append(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x111111, 1.0));
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
+keyLight.position.set(5, 8, 5);
+scene.add(keyLight);
+const grid = new THREE.GridHelper(12, 24);
+scene.add(grid);
+
+const transform = new TransformControls(camera, renderer.domElement);
+transform.enabled = false;
+scene.add(transform.getHelper());
+
+let duck = null;
+let materials = [];
+let origColor = null;
+let baseScale = 1;
+let statsText = "";
+
+const response = await fetch("Duck.glb");
+const buffer = await response.arrayBuffer();
+await new Promise((resolve) => {
+  new GLTFLoader().parse(buffer, "", (gltf) => {
+    const model = gltf.scene;
+    const box = new THREE.Box3().setFromObject(model);
+    const size = box.getSize(new THREE.Vector3());
+    baseScale = 3.2 / (Math.max(size.x, size.y, size.z) || 1);
+    model.scale.setScalar(baseScale);
+    model.position.sub(box.getCenter(new THREE.Vector3()).multiplyScalar(baseScale));
+    scene.add(model);
+    duck = model;
+    let vertices = 0;
+    let triangles = 0;
+    model.traverse((object) => {
+      if (!object.isMesh) return;
+      const geometry = object.geometry;
+      vertices += geometry.getAttribute("position").count;
+      const index = geometry.getIndex();
+      triangles += (index ? index.count : geometry.getAttribute("position").count) / 3;
+      const material = object.material;
+      const list = Array.isArray(material) ? material : [material];
+      for (const entry of list) {
+        materials.push(entry);
+        if (entry.color) origColor = entry.color.clone();
+      }
+    });
+    statsText = `Duck.glb · ${vertices.toLocaleString()} vertices · ${Math.round(triangles).toLocaleString()} triangles`;
+    resolve();
+  });
+});
+
+const easeInOut = (t) => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const easeOutBack = (t) => 1 + 2.70158 * Math.pow(t - 1, 3) + 1.70158 * Math.pow(t - 1, 2) * 0 + 0; // simplified
+const easeOut = (t) => 1 - Math.pow(1 - t, 3);
+
+function show(id, on) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.toggle("hidden", !on);
+}
+
+function setCaption(text) {
+  if (text === null) { captionEl.classList.add("hidden"); return; }
+  captionEl.textContent = text;
+  captionEl.classList.remove("hidden");
+}
+
+function setToast(text) {
+  if (text === null) { toastEl.classList.add("hidden"); return; }
+  toastEl.textContent = text;
+  toastEl.classList.remove("hidden");
+}
+
+function resetDuck() {
+  transform.detach();
+  transform.enabled = false;
+  duck.position.set(0, 0, 0);
+  duck.rotation.set(0, 0, 0);
+  duck.scale.setScalar(baseScale);
+  for (const material of materials) {
+    if (material.color && origColor) material.color.copy(origColor);
+    if (typeof material.wireframe === "boolean") material.wireframe = false;
+  }
+  camera.position.set(3.6, 2.4, 4.8);
+  camera.lookAt(0, 0, 0);
+  hud.classList.add("hidden");
+  grid.visible = true;
+}
+
+function render() {
+  renderer.render(scene, camera);
+}
+
+window.tour = {
+  ready: true,
+
+  sceneIntro() {
+    resetDuck();
+    show("view", false);
+    show("intro", true);
+    render();
+  },
+
+  sceneLoad(t) {
+    show("view", true);
+    show("intro", false);
+    const k = easeOut(Math.min(t / 0.6, 1));
+    duck.scale.setScalar(baseScale * Math.max(k, 0.001));
+    duck.position.set(0, 0, 0);
+    duck.rotation.y = 0;
+    hud.textContent = statsText;
+    hud.classList.toggle("hidden", t < 0.55);
+    render();
+  },
+
+  sceneOrbit(t) {
+    resetDuck();
+    const angle = -0.6 + t * Math.PI * 2 * 0.9;
+    const radius = 5.4 - Math.sin(t * Math.PI) * 1.2;
+    camera.position.set(radius * Math.cos(angle), 2.2 + Math.sin(t * Math.PI) * 0.8, radius * Math.sin(angle));
+    camera.lookAt(0, 0, 0);
+    render();
+  },
+
+  sceneMove(t) {
+    resetDuck();
+    transform.enabled = true;
+    transform.attach(duck);
+    const k = easeInOut(Math.min(t / 0.55, 1));
+    duck.position.x = 1.4 * k;
+    const r = easeInOut(Math.max((t - 0.55) / 0.45, 0));
+    duck.rotation.y = Math.PI * 0.5 * r;
+    setToast(t < 0.55 ? "Move gizmo" : "Rotate gizmo");
+    render();
+  },
+
+  sceneColor(t) {
+    resetDuck();
+    const target = new THREE.Color(0x14b8a6);
+    for (const material of materials) {
+      if (material.color && origColor) material.color.copy(origColor).lerp(target, easeInOut(t));
+    }
+    render();
+  },
+
+  sceneWire(t) {
+    resetDuck();
+    const on = t >= 0.5;
+    for (const material of materials) {
+      if (typeof material.wireframe === "boolean") material.wireframe = on;
+    }
+    setToast(on ? "Wireframe ON" : null);
+    render();
+  },
+
+  sceneUndo(t) {
+    resetDuck();
+    const target = new THREE.Color(0x14b8a6);
+    if (t < 0.45) {
+      for (const material of materials) {
+        if (material.color && origColor) material.color.copy(origColor).lerp(target, 1);
+      }
+      setToast(null);
+    } else if (t < 0.8) {
+      setToast("Undo · Ctrl+Z");
+      for (const material of materials) {
+        if (material.color && origColor) material.color.copy(origColor);
+      }
+    } else {
+      setToast("Redo · Ctrl+Y");
+      for (const material of materials) {
+        if (material.color && origColor) material.color.copy(target);
+      }
+    }
+    render();
+  },
+
+  sceneSnapshot() {
+    resetDuck();
+    show("view", false);
+    render();
+    const dataUrl = renderer.domElement.toDataURL("image/jpeg", 0.85);
+    document.getElementById("snapshotimg").src = dataUrl;
+    show("snapshotcard", true);
+  },
+
+  sceneOutro() {
+    show("snapshotcard", false);
+    show("outro", true);
+  },
+
+  hideAll() {
+    show("intro", false);
+    show("snapshotcard", false);
+    show("outro", false);
+    captionEl.classList.add("hidden");
+    toastEl.classList.add("hidden");
+  },
+};
+
+render();
+</script>
+</body>
+</html>
