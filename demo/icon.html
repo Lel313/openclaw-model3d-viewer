@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>icon</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0e13; overflow: hidden; }
+  #view { position: fixed; inset: 0; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="view"></div>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const view = document.getElementById("view");
+const SIZE = 512;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 2000);
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(SIZE, SIZE, false);
+view.append(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x111111, 1.0));
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
+keyLight.position.set(5, 8, 5);
+scene.add(keyLight);
+const grid = new THREE.GridHelper(10, 20);
+scene.add(grid);
+
+const response = await fetch("Duck.glb");
+const buffer = await response.arrayBuffer();
+await new Promise((resolve) => {
+  new GLTFLoader().parse(buffer, "", (gltf) => {
+    const model = gltf.scene;
+    const box = new THREE.Box3().setFromObject(model);
+    const size = box.getSize(new THREE.Vector3());
+    const scale = 2.6 / (Math.max(size.x, size.y, size.z) || 1);
+    model.scale.setScalar(scale);
+    model.position.sub(box.getCenter(new THREE.Vector3()).multiplyScalar(scale));
+    scene.add(model);
+    camera.position.set(2.4, 1.6, 3.0);
+    camera.lookAt(0, 0, 0);
+    renderer.render(scene, camera);
+    window.iconReady = true;
+    resolve();
+  });
+});
+</script>
+</body>
+</html>

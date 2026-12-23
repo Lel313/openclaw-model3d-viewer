@@ -1,8 +1,12 @@
 {
-  "name": "openclaw-plugin-model3d",
+  "name": "@lel313/model3d",
   "version": "0.1.0",
   "type": "module",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Lel313/openclaw-model3d-viewer.git"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && openclaw plugins build",
     "validate": "openclaw plugins validate --json",
@@ -10,6 +14,7 @@
   },
   "files": [
     "dist",
+    "assets",
     "openclaw.plugin.json",
     "README.md"
   ],

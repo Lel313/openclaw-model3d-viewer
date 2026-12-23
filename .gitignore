@@ -5,3 +5,4 @@ demo/srv.err.log
 demo/srv.out.log
 *.tmp
 .DS_Store
+reports/
