@@ -14,12 +14,12 @@ const FPS = 20;
 
 const scenes = [
   { id: "intro", static: true, frames: 100 },
-  { id: "load", animated: "sceneLoad", frames: 60, caption: "Import local dans le navigateur — file picker ou drag & drop" },
-  { id: "orbit", animated: "sceneOrbit", frames: 160, caption: "OrbitControls — orbite · zoom · pan" },
-  { id: "move", animated: "sceneMove", frames: 100, caption: "Gizmos — déplacer · rotate · scale" },
-  { id: "color", animated: "sceneColor", frames: 60, caption: "Couleur des matériaux" },
+  { id: "load", animated: "sceneLoad", frames: 60, caption: "Local browser import — file picker or drag & drop" },
+  { id: "orbit", animated: "sceneOrbit", frames: 160, caption: "OrbitControls — orbit · zoom · pan" },
+  { id: "move", animated: "sceneMove", frames: 100, caption: "Gizmos — move · rotate · scale" },
+  { id: "color", animated: "sceneColor", frames: 60, caption: "Material colors" },
   { id: "wire", animated: "sceneWire", frames: 60, caption: "Wireframe on / off" },
-  { id: "undo", animated: "sceneUndo", frames: 80, caption: "Undo / Redo — boutons ou Ctrl+Z / Ctrl+Y" },
+  { id: "undo", animated: "sceneUndo", frames: 80, caption: "Undo / Redo — buttons or Ctrl+Z / Ctrl+Y" },
   { id: "snapshot", static: true, frames: 100 },
   { id: "outro", static: true, frames: 80 },
 ];

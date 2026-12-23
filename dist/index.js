@@ -131,7 +131,9 @@ export default defineFeaturePlugin({
                     openedAt: m.openedAt,
                     stored: m.stored,
                     snapshots: m.snapshotIds.length,
-                    filePath: m.filePath,
+                    // only set filePath when present: an explicit `undefined` property
+                    // fails the gateway's bounded-JSON output validation
+                    ...(typeof m.filePath === "string" ? { filePath: m.filePath } : {}),
                 }));
                 return { models };
             },
@@ -166,7 +168,7 @@ export default defineFeaturePlugin({
                 if (!fs.existsSync(pngPath)) {
                     return { found: false, modelId: target.id, message: "Snapshot file is missing from state; it may have been cleaned up." };
                 }
-                return { found: true, modelId: target.id, snapshotPath: pngPath, metadata };
+                return { found: true, modelId: target.id, snapshotPath: pngPath, ...(metadata ? { metadata } : {}) };
             },
             "model.register": (input) => {
                 const registry = readRegistry();

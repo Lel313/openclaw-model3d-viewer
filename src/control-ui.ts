@@ -613,7 +613,7 @@ export default defineControlUiPlugin({
             });
             if (context.signal.aborted) return;
             if (result.ok) {
-              setStatus("View captured. Now say « look at the model » (or « regarde le modèle ») and the agent will see it from this angle.");
+              setStatus("View captured. Now say « look at the model » and the agent will see it from this angle.");
             } else {
               setStatus(`Capture failed: ${result.error ?? "unknown error"}`, true);
             }
