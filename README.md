@@ -29,18 +29,66 @@ A native **Model 3D Viewer** panel for the [OpenClaw](https://docs.openclaw.ai) 
 
 Backend operations: `models.list`, `model.latest`, `model.register`, `model.upload`, `model.snapshot.submit`, `model.remove`. State lives under the Gateway state dir (`resolveStateDir()/model3d`: `registry.json`, `snapshots/`, `models/`).
 
-## Install
+## Install (step by step)
+
+**Prerequisites**
+
+- Node.js (tested with v26; any recent LTS works)
+- An OpenClaw installation with a **running Gateway** (the install command applies changes through it)
+- Only install code you trust: a local-path plugin runs trusted code in the Gateway *and* in your browser.
+
+**Steps**
 
 ```sh
-npm install
-npm run build
-npm run validate
+git clone https://github.com/Lel313/openclaw-model3d-viewer
+cd openclaw-model3d-viewer
+
+npm install        # deps: three.js (viewer) + dev tools (esbuild, typescript, puppeteer-core for the demo harness)
+npm run build      # bundles the Gateway backend (dist/index.js) and the native Control UI assets (dist/control-ui/<hash>/…)
+npm run validate   # checks plugin metadata + UI assets → expect {"valid": true, "errors": []}
+
 openclaw plugins install . --force --accept-capabilities
 ```
 
-Then open the Control UI and select **Model 3D Viewer** in the sidebar. Refresh the page (Ctrl+F5) after a plugin update so the new panel bundle loads.
+What the install command does, flag by flag:
 
-> Native plugins run trusted code in the Gateway and the browser — install only code you trust.
+- `.` — install from this local directory (the Gateway copies the built package into `~/.openclaw/extensions/model3d` and records it in its plugin registry)
+- `--force` — replace an existing installation of the same plugin id (needed when updating)
+- `--accept-capabilities` — accept the capabilities the plugin declares (here: a native Control UI panel + agent tools); without it the Gateway asks for approval
+
+You may see a warning that a local path is "outside ClawHub review and trust metadata" — that is expected for a git install; it is your trust decision.
+
+**Use it**
+
+1. Open the OpenClaw Control UI and **refresh the page (Ctrl+F5)** so it re-syncs plugin surfaces.
+2. In the sidebar, select **Model 3D Viewer**.
+3. Import a model with the file button or drag & drop (`.glb`, `.gltf`, `.obj`, `.stl`, `.ply`, `.fbx`).
+4. Tweak with the gizmos / color / wireframe, then **Capture** to send a framed view to chat — ask the agent to "look at the model" and it reads the snapshot with its vision.
+
+**Verify the install**
+
+```sh
+openclaw plugins list          # model3d should show "enabled"
+openclaw plugins doctor        # no load issues reported for model3d
+openclaw plugins registry --json   # "state": "fresh", no differences for model3d
+```
+
+Models you open are registered server-side under the Gateway state dir (`model3d/registry.json`, `snapshots/`, `models/`), so they stay reachable from any device or session.
+
+## Uninstall
+
+```sh
+openclaw plugins uninstall model3d
+```
+
+The Gateway-side state (registry, snapshots, uploaded models) stays under the state dir; delete that `model3d` folder if you want a full clean.
+
+## Troubleshooting
+
+- **Panel button missing from the Control UI sidebar after an update** — the persisted plugin registry went `stale` (typical after copying `dist/` + manifests by hand). Fix: reinstall through the Gateway (`openclaw plugins install . --force --accept-capabilities`), confirm `openclaw plugins registry --json` shows `"state": "fresh"`, then Ctrl+F5 the Control UI.
+- **`openclaw plugins reload model3d` times out** ("admitted work did not settle within 60s") — retained plugin work blocks the drain. Use `openclaw plugins reload model3d --wait` for a bounded 10-minute drain.
+- **Install command seems to hang after printing the result** — the effect is usually already applied; verify with `openclaw plugins list` / `registry --json` before retrying.
+- **Native UI not showing at all** — check for an advanced native UI opt-out in your config: https://docs.openclaw.ai/plugins/feature-plugins#enable-custom-plugin-ui
 
 ## Update after source edits
 
