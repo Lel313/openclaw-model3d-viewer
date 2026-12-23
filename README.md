@@ -152,6 +152,11 @@ npm run build     # esbuild bundles for node + browser
 npm run validate  # openclaw plugins validate --json
 ```
 
+## Contributors
+
+- **[Lel313](https://github.com/Lel313)** — creator, tester and maintainer
+- **[OpenClaw](https://github.com/openclaw/openclaw)** — AI agent assistant that designed and built the plugin: typed contract, Gateway backend, native Three.js panel, live edit sync (v0.2.0), demo harness, video and docs
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
