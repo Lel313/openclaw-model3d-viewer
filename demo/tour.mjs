@@ -96,17 +96,14 @@ for (const scene of scenes) {
 await browser.close();
 server.kill();
 
-const ffmpegCandidates = [
-  path.join(root, "..", "..", "tools", "ffmpeg"),
-];
 let ffmpegExe = null;
-for (const base of ffmpegCandidates) {
-  if (!fs.existsSync(base)) continue;
-  for (const entry of fs.readdirSync(base)) {
-    const candidate = path.join(base, entry, "bin", "ffmpeg.exe");
+const toolsDir = path.join(root, "..", "..", "tools");
+if (fs.existsSync(toolsDir)) {
+  for (const entry of fs.readdirSync(toolsDir)) {
+    if (!entry.startsWith("ffmpeg")) continue;
+    const candidate = path.join(toolsDir, entry, "bin", "ffmpeg.exe");
     if (fs.existsSync(candidate)) { ffmpegExe = candidate; break; }
   }
-  if (ffmpegExe) break;
 }
 if (!ffmpegExe) {
   console.error("ffmpeg not found; frames kept in", framesDir);
