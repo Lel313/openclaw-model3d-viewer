@@ -46,10 +46,12 @@ Then open the Control UI and select **Model 3D Viewer** in the sidebar. Refresh 
 
 ```sh
 npm run build
-openclaw plugins reload model3d --wait
+openclaw plugins install . --force --accept-capabilities   # reliable: applies through the running Gateway and refreshes the persisted plugin registry
 ```
 
-(`--wait` uses the bounded drain; a plain reload can time out while retained plugin work settles.)
+Prefer the reinstall above over copying `dist/` + manifests by hand: a manual copy leaves the persisted plugin registry `stale` (`openclaw plugins registry --json` → `"state": "stale"`, reason `stale-manifest`) and the panel silently disappears from the Control UI sidebar. `openclaw plugins registry --refresh` is offline-only (requires the Gateway to be stopped), so reinstalling through the Gateway is the in-service fix.
+
+After a backend-only reload, `openclaw plugins reload model3d --wait` also works (`--wait` uses the bounded drain; a plain reload can time out while retained plugin work settles). Verify with `openclaw plugins registry --json` (`state: fresh`, no differences) and refresh the Control UI page (Ctrl+F5) so it re-syncs plugin surfaces.
 
 ## Development
 
