@@ -17,6 +17,16 @@ const metadataSchema = Type.Object({
   ),
 });
 
+const editCommandSchema = Type.Object({
+  kind: Type.Union([Type.Literal("transform"), Type.Literal("color"), Type.Literal("wireframe")]),
+  position: Type.Optional(Type.Array(Type.Number(), { minItems: 3, maxItems: 3 })),
+  rotation: Type.Optional(Type.Array(Type.Number(), { minItems: 3, maxItems: 3 })),
+  scale: Type.Optional(Type.Array(Type.Number(), { minItems: 3, maxItems: 3 })),
+  hex: Type.Optional(Type.String({ pattern: "^#[0-9a-fA-F]{6}$" })),
+  wireframe: Type.Optional(Type.Boolean()),
+  mesh: Type.Optional(Type.String({ maxLength: 120 })),
+}, { additionalProperties: false });
+
 const modelEntrySchema = Type.Object({
   id: Type.String(),
   name: Type.String(),
@@ -103,6 +113,39 @@ export const contract = defineFeatureContract({
       description: "Remove a model entry and its stored snapshots and file bytes from the registry.",
       input: Type.Object({ modelId: Type.String({ maxLength: 128 }) }),
       output: Type.Object({ ok: Type.Boolean(), removed: Type.Boolean() }),
+    },
+    "model.edit": {
+      kind: "action",
+      description:
+        "Apply live edits to a 3D model that is registered in the Model 3D Viewer. The user's open panel shows the changes within about a second, in the order you send them, and the user can undo them with Ctrl+Z. Edit kinds: transform (position/rotation/scale as 3-number arrays, applied to the selected mesh or the whole model), color (hex #rrggbb on materials), wireframe (boolean). Optional `mesh`: a substring of a mesh name to limit the scope. `modelId` optional; defaults to the most recently opened model.",
+      input: Type.Object({
+        modelId: Type.Optional(Type.String({ maxLength: 128 })),
+        edits: Type.Array(editCommandSchema, { minItems: 1, maxItems: 32 }),
+      }),
+      output: Type.Object({
+        ok: Type.Boolean(),
+        modelId: Type.String(),
+        applied: Type.Integer({ minimum: 0 }),
+        revision: Type.Integer({ minimum: 0 }),
+        error: Type.Optional(Type.String()),
+      }),
+      tool: { name: "model3d_edit", label: "Edit the 3D model live in the viewer panel" },
+    },
+    "model.sync": {
+      kind: "action",
+      description:
+        "Internal: the viewer panel polls this to receive agent edit commands in order (journal cursor based). Not intended for agents.",
+      input: Type.Object({
+        modelId: Type.String({ maxLength: 128 }),
+        cursor: Type.Integer({ minimum: 0 }),
+      }),
+      output: Type.Object({
+        ok: Type.Boolean(),
+        exists: Type.Boolean(),
+        revision: Type.Integer({ minimum: 0 }),
+        firstIndex: Type.Integer({ minimum: 0 }),
+        commands: Type.Array(editCommandSchema),
+      }),
     },
   },
   events: {},

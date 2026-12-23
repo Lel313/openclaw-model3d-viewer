@@ -44,6 +44,7 @@ The full walkthrough (prerequisites, what each flag does, verification, uninstal
   - Reset view
   - **Undo / Redo** (buttons + `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`, 50-step history)
 - **Agent vision loop:** *Capture* sends a PNG snapshot of the canvas plus metadata to the Gateway, so the agent can inspect the model you are looking at ("look at the model")
+- **Live agent edits (v0.2.0):** the agent can change the model while you watch — moves, rotations, colors, wireframe appear in your open panel within ~1 s (flash + status line), and **Ctrl+Z undoes them too** (shared undo stack)
 - **Server-side model registry:** models you open are registered in the Gateway state dir, so they stay reachable from any device or session
 - **Upload:** push the current model file to the Gateway registry via `model.upload`
 - Works on **any OpenClaw configuration**: degrades gracefully when the Control UI, nodes, or File Transfer are unavailable
@@ -54,8 +55,18 @@ The full walkthrough (prerequisites, what each flag does, verification, uninstal
 | --- | --- |
 | `model3d_list` | List models registered on the Gateway |
 | `model3d_view` | Return the latest snapshot path for a model (the agent reads the image with vision) |
+| `model3d_edit` | Apply live edits (transform / color / wireframe) to a registered model; the open panel shows them in real time |
 
-Backend operations: `models.list`, `model.latest`, `model.register`, `model.upload`, `model.snapshot.submit`, `model.remove`. State lives under the Gateway state dir (`resolveStateDir()/model3d`: `registry.json`, `snapshots/`, `models/`).
+Backend operations: `models.list`, `model.latest`, `model.register`, `model.upload`, `model.snapshot.submit`, `model.remove`, `model.edit` (agent) and `model.sync` (panel polling). State lives under the Gateway state dir (`resolveStateDir()/model3d`: `registry.json`, `snapshots/`, `models/`, `edits/`).
+
+### How live agent edits work (v0.2.0)
+
+1. You open a model in the panel → it registers server-side and the panel starts polling `model.sync` every 700 ms with a journal cursor.
+2. The agent calls `model3d_edit` (kinds: `transform` with `position`/`rotation`/`scale` 3-number arrays, `color` with `hex`, `wireframe` with a boolean; optional `mesh` name substring to scope the edit) → the Gateway appends the commands to a per-model journal (`edits/<id>.json`, 500-command cap).
+3. Your panel picks up the new commands on the next poll and applies them to the Three.js scene, pushes them onto the local undo stack, flashes the view and updates the status line.
+4. `Ctrl+Z` / `Ctrl+Y` undo or redo agent edits just like your own edits.
+
+Try it: open a model, then ask the agent « move the duck a bit to the left » or « make it wireframe » and watch the panel update live.
 
 ## Install (step by step)
 

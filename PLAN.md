@@ -87,3 +87,13 @@ Flux « regarde le modèle » :
 - API SDK expérimentale : le scaffold généré + les `.d.ts` installés font foi ; si une capacité manque (storage durable), repli sur fichiers dans le stateDir documenté ou sur `host.recoveryStorage`-like approaches côté browser + registre gateway via RPC.
 - FBXLoader : si le build dépasse les limites → documenter « formats v1 » sans FBX.
 - Vidéo : pas de blender/ffmpeg/sag → solutions portables ; si impossible cette nuit, livrer le pipeline documenté + script prêt.
+
+## v2 — édition live par l'agent (2026-12-23, demandé par Lelio)
+
+Objectif : l'IA fait les changements directement sous les yeux de l'utilisateur et le modèle s'actualise au fur et à mesure.
+
+- **Journal d'éditions côté Gateway** : `edits/<modelId>.json` (append-only, cap 500 commandes, cursor `revision`/`firstIndex`) ; écrit par `model.edit`, lu par `model.sync`.
+- **Contract** : `model.edit` (action + tool agent `model3d_edit` : transform position/rotation/scale, color hex, wireframe bool, `mesh` optionnel pour cibler un sous-ensemble) ; `model.sync` (action, pas de tool — polling du panneau).
+- **Panneau** : poll `model.sync` toutes les 700 ms quand un modèle est ouvert et enregistré ; applique les commandes via les helpers d'édition (mêmes chemins que les boutons → stack undo/redo partagée, Ctrl+Z marche aussi sur les modifs de l'agent) ; flash CSS du view + status line « Agent applied N edits live ».
+- **Cleanup** : `model.remove` supprime aussi le journal.
+- État v0.2.0 : build ✅ validate ✅ ; install gateway en cours au moment du flush ; republish ClawHub/GitHub tag à faire après validation utilisateur.

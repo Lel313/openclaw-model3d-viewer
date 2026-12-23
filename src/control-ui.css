@@ -86,3 +86,16 @@
 .model3d-status.model3d-problem {
   color: rgba(255, 120, 120, 0.9);
 }
+
+.model3d-live-flash {
+  animation: model3d-flash 0.7s ease-out;
+}
+
+@keyframes model3d-flash {
+  0% {
+    box-shadow: 0 0 0 3px rgba(125, 211, 252, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(125, 211, 252, 0);
+  }
+}

@@ -304,13 +304,9 @@ export default defineControlUiPlugin({
                     });
                     return meshes;
                 }
-                function applyColor(hex) {
-                    if (!modelRoot) {
-                        setStatus("Open a model first.", true);
-                        return;
-                    }
+                function applyColorTo(meshes, hex) {
                     const changes = [];
-                    for (const mesh of meshesOf(modelRoot)) {
+                    for (const mesh of meshes) {
                         const material = mesh.material;
                         const list = Array.isArray(material) ? material : material ? [material] : [];
                         for (const entry of list) {
@@ -321,10 +317,8 @@ export default defineControlUiPlugin({
                             withColor.color.set(hex);
                         }
                     }
-                    if (changes.length === 0) {
-                        setStatus("No colored materials found.", true);
-                        return;
-                    }
+                    if (changes.length === 0)
+                        return 0;
                     const appliedHex = hex;
                     pushHistory({
                         label: `material color (${changes.length})`,
@@ -337,15 +331,11 @@ export default defineControlUiPlugin({
                                 change.target.color?.copy(change.before);
                         },
                     });
-                    setStatus(`Color applied to ${changes.length} material${changes.length === 1 ? "" : "s"}. Undo available.`);
+                    return changes.length;
                 }
-                function applyWireframe(on) {
-                    if (!modelRoot) {
-                        setStatus("Open a model first.", true);
-                        return;
-                    }
+                function applyWireframeTo(meshes, on) {
                     const changes = [];
-                    for (const mesh of meshesOf(modelRoot)) {
+                    for (const mesh of meshes) {
                         const material = mesh.material;
                         const list = Array.isArray(material) ? material : material ? [material] : [];
                         for (const entry of list) {
@@ -356,10 +346,8 @@ export default defineControlUiPlugin({
                             withWireframe.wireframe = on;
                         }
                     }
-                    if (changes.length === 0) {
-                        setStatus("No wireframe-capable materials found.", true);
-                        return;
-                    }
+                    if (changes.length === 0)
+                        return 0;
                     pushHistory({
                         label: `wireframe ${on ? "on" : "off"}`,
                         apply: () => {
@@ -371,7 +359,77 @@ export default defineControlUiPlugin({
                                 change.target.wireframe = change.before;
                         },
                     });
-                    setStatus(`Wireframe ${on ? "on" : "off"} (${changes.length} material${changes.length === 1 ? "" : "s"}). Undo available.`);
+                    return changes.length;
+                }
+                function applyColor(hex) {
+                    if (!modelRoot) {
+                        setStatus("Open a model first.", true);
+                        return;
+                    }
+                    const changed = applyColorTo(meshesOf(modelRoot), hex);
+                    if (changed === 0)
+                        setStatus("No colored materials found.", true);
+                    else
+                        setStatus(`Color applied to ${changed} material${changed === 1 ? "" : "s"}. Undo available.`);
+                }
+                function applyWireframe(on) {
+                    if (!modelRoot) {
+                        setStatus("Open a model first.", true);
+                        return;
+                    }
+                    const changed = applyWireframeTo(meshesOf(modelRoot), on);
+                    if (changed === 0)
+                        setStatus("No wireframe-capable materials found.", true);
+                    else
+                        setStatus(`Wireframe ${on ? "on" : "off"} (${changed} material${changed === 1 ? "" : "s"}). Undo available.`);
+                }
+                function meshesFilteredBy(root, needle) {
+                    const all = meshesOf(root);
+                    if (!needle)
+                        return all;
+                    const lowered = needle.toLowerCase();
+                    return all.filter((mesh) => mesh.name.toLowerCase().includes(lowered));
+                }
+                function applyEditCommand(command) {
+                    if (!modelRoot)
+                        return;
+                    if (command.kind === "transform") {
+                        const object = attachedObject ?? modelRoot;
+                        const before = {
+                            position: object.position.clone(),
+                            quaternion: object.quaternion.clone(),
+                            scale: object.scale.clone(),
+                        };
+                        if (command.position)
+                            object.position.set(command.position[0], command.position[1], command.position[2]);
+                        if (command.rotation)
+                            object.rotation.set(command.rotation[0], command.rotation[1], command.rotation[2]);
+                        if (command.scale)
+                            object.scale.set(command.scale[0], command.scale[1], command.scale[2]);
+                        const after = {
+                            position: object.position.clone(),
+                            quaternion: object.quaternion.clone(),
+                            scale: object.scale.clone(),
+                        };
+                        pushHistory({
+                            label: "agent transform",
+                            apply: () => restoreTransform(object, after),
+                            revert: () => restoreTransform(object, before),
+                        });
+                        return;
+                    }
+                    const meshes = meshesFilteredBy(modelRoot, command.mesh);
+                    if (command.kind === "color" && command.hex) {
+                        const changed = applyColorTo(meshes, command.hex);
+                        if (changed === 0)
+                            setStatus("Agent color edit matched no colored materials.", true);
+                        return;
+                    }
+                    if (command.kind === "wireframe" && typeof command.wireframe === "boolean") {
+                        const changed = applyWireframeTo(meshes, command.wireframe);
+                        if (changed === 0)
+                            setStatus("Agent wireframe edit matched no materials.", true);
+                    }
                 }
                 function resetView() {
                     camera.position.copy(HOME_POSITION);
@@ -474,8 +532,11 @@ export default defineControlUiPlugin({
                     void feature
                         .invoke("model.register", { name: file.name, format: extension, sizeBytes: file.size })
                         .then((result) => {
-                        if (!context.signal.aborted && result.ok)
-                            setStatus(`Loaded ${file.name} · registered server-side (${result.modelId}).`);
+                        if (!context.signal.aborted && result.ok) {
+                            currentModelId = result.modelId;
+                            syncCursor = 0;
+                            setStatus(`Loaded ${file.name} · registered server-side (${result.modelId}). The agent can now edit it live in this panel.`);
+                        }
                     })
                         .catch(() => {
                         // registry is best-effort; the viewer still works offline
@@ -593,6 +654,32 @@ export default defineControlUiPlugin({
                 };
                 document.addEventListener("keydown", onKeyDown);
                 setStatus("Open a .glb, .gltf, .obj, .stl, .ply or .fbx file (button or drag & drop). Ctrl+Z / Ctrl+Y undo and redo edits.");
+                // ---------- live agent edits (v2): poll the gateway journal ----------
+                let currentModelId = "";
+                let syncCursor = 0;
+                const SYNC_INTERVAL_MS = 700;
+                const syncTimer = window.setInterval(() => {
+                    if (disposed || !modelRoot || !currentModelId)
+                        return;
+                    void feature
+                        .invoke("model.sync", { modelId: currentModelId, cursor: syncCursor })
+                        .then((result) => {
+                        if (disposed || context.signal.aborted || !result.ok || !result.exists)
+                            return;
+                        const commands = result.commands;
+                        syncCursor = result.revision;
+                        if (commands.length === 0)
+                            return;
+                        for (const command of commands)
+                            applyEditCommand(command);
+                        view.classList.add("model3d-live-flash");
+                        window.setTimeout(() => view.classList.remove("model3d-live-flash"), 700);
+                        setStatus(`Agent applied ${commands.length} edit${commands.length === 1 ? "" : "s"} live — Ctrl+Z undoes them.`);
+                    })
+                        .catch(() => {
+                        // registry unreachable: local edits keep working offline
+                    });
+                }, SYNC_INTERVAL_MS);
                 const currentContext = { ...context };
                 return {
                     update(next) {
@@ -605,6 +692,7 @@ export default defineControlUiPlugin({
                     dispose() {
                         disposed = true;
                         cancelAnimationFrame(rafId);
+                        window.clearInterval(syncTimer);
                         document.removeEventListener("keydown", onKeyDown);
                         resizeObserver.disconnect();
                         controls.dispose();

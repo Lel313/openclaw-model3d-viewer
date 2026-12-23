@@ -26,6 +26,21 @@ type ModelEntry = {
 
 type Registry = { version: 1; models: ModelEntry[] };
 
+type EditCommand = {
+  kind: "transform" | "color" | "wireframe";
+  position?: number[];
+  rotation?: number[];
+  scale?: number[];
+  hex?: string;
+  wireframe?: boolean;
+  mesh?: string;
+};
+
+type Journal = { version: 1; revision: number; firstIndex: number; commands: EditCommand[] };
+
+const MAX_JOURNAL_COMMANDS = 500;
+const HEX_PATTERN = /^#[0-9a-fA-F]{6}$/;
+
 const DEFAULT_MAX_UPLOAD_MIB = 6;
 const DEFAULT_MAX_SNAPSHOT_MIB = 2;
 
@@ -41,6 +56,7 @@ function ensureDirs(): void {
   const root = stateRoot();
   fs.mkdirSync(path.join(root, "snapshots"), { recursive: true });
   fs.mkdirSync(path.join(root, "models"), { recursive: true });
+  fs.mkdirSync(path.join(root, "edits"), { recursive: true });
 }
 
 function readRegistry(): Registry {
@@ -69,6 +85,52 @@ function newId(): string {
 
 function safeName(name: string): string {
   return name.replace(/[^\w.-]+/g, "_").slice(0, 120);
+}
+
+function editsPath(modelId: string): string {
+  return path.join(stateRoot(), "edits", `${safeName(modelId)}.json`);
+}
+
+function readJournal(modelId: string): Journal | null {
+  try {
+    const raw = fs.readFileSync(editsPath(modelId), "utf8");
+    const parsed = JSON.parse(raw) as Journal;
+    if (parsed?.version === 1 && Array.isArray(parsed.commands)) return parsed;
+  } catch {
+    // no journal yet for this model
+  }
+  return null;
+}
+
+function writeJournal(modelId: string, journal: Journal): void {
+  ensureDirs();
+  const tmp = `${editsPath(modelId)}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(journal));
+  fs.renameSync(tmp, editsPath(modelId));
+}
+
+function validateEditCommand(command: EditCommand, index: number): string | null {
+  if (command.kind === "transform") {
+    const provided = [command.position, command.rotation, command.scale].filter(Boolean);
+    if (provided.length === 0) return `edits[${index}]: transform needs at least one of position/rotation/scale.`;
+    for (const vector of provided) {
+      if (!Array.isArray(vector) || vector.length !== 3 || vector.some((n) => !Number.isFinite(n))) {
+        return `edits[${index}]: transform vectors must be 3 finite numbers.`;
+      }
+    }
+    return null;
+  }
+  if (command.kind === "color") {
+    if (typeof command.hex !== "string" || !HEX_PATTERN.test(command.hex)) {
+      return `edits[${index}]: color needs hex like #rrggbb.`;
+    }
+    return null;
+  }
+  if (command.kind === "wireframe") {
+    if (typeof command.wireframe !== "boolean") return `edits[${index}]: wireframe needs a boolean.`;
+    return null;
+  }
+  return `edits[${index}]: unknown kind.`;
 }
 
 function capFromConfig(api: { pluginConfig?: Record<string, unknown> }, key: string, fallback: number): number {
@@ -211,6 +273,46 @@ export default defineFeaturePlugin({
         return { ok: true, modelId: entry.id, snapshotPath: pngPath };
       },
 
+      "model.edit": (input) => {
+        const registry = readRegistry();
+        const target = input.modelId
+          ? registry.models.find((m) => m.id === input.modelId)
+          : [...registry.models].sort((a, b) => a.openedAt.localeCompare(b.openedAt)).at(-1);
+        if (!target) {
+          return {
+            ok: false,
+            modelId: input.modelId ?? "",
+            applied: 0,
+            revision: 0,
+            error: "No 3D model registered with that id. Open one in the 3D Viewer panel first (or omit modelId to target the most recent one).",
+          };
+        }
+        for (let index = 0; index < input.edits.length; index += 1) {
+          const problem = validateEditCommand(input.edits[index], index);
+          if (problem) return { ok: false, modelId: target.id, applied: 0, revision: readJournal(target.id)?.revision ?? 0, error: problem };
+        }
+        const journal = readJournal(target.id) ?? { version: 1, revision: 0, firstIndex: 0, commands: [] };
+        journal.commands.push(...input.edits);
+        if (journal.commands.length > MAX_JOURNAL_COMMANDS) {
+          const removed = journal.commands.length - MAX_JOURNAL_COMMANDS;
+          journal.commands.splice(0, removed);
+          journal.firstIndex += removed;
+        }
+        journal.revision = journal.firstIndex + journal.commands.length;
+        writeJournal(target.id, journal);
+        return { ok: true, modelId: target.id, applied: input.edits.length, revision: journal.revision };
+      },
+
+      "model.sync": (input) => {
+        const journal = readJournal(input.modelId);
+        if (!journal) {
+          return { ok: true, exists: false, revision: 0, firstIndex: 0, commands: [] };
+        }
+        const start = Math.max(input.cursor, journal.firstIndex);
+        const commands = journal.commands.slice(start - journal.firstIndex);
+        return { ok: true, exists: true, revision: journal.revision, firstIndex: journal.firstIndex, commands };
+      },
+
       "model.remove": (input) => {
         const registry = readRegistry();
         const index = registry.models.findIndex((m) => m.id === input.modelId);
@@ -232,6 +334,11 @@ export default defineFeaturePlugin({
           } catch {
             // best effort cleanup
           }
+        }
+        try {
+          fs.rmSync(editsPath(entry.id), { force: true });
+        } catch {
+          // best effort cleanup
         }
         registry.models.splice(index, 1);
         writeRegistry(registry);
