@@ -2,7 +2,29 @@
 
 A native **Model 3D Viewer** panel for the [OpenClaw](https://docs.openclaw.ai) Control UI: load 3D models locally in your browser, tweak them with simple tools, and let the OpenClaw agent *look at* your model through a canvas snapshot.
 
+## ▶ Demo
+
+![Animated preview](media/demo-preview.gif)
+
+*Animated preview — orbit + gizmos loop (640×360, 12 s). The full 40 s presentation video (1280×720, H.264) is attached to the release and plays in any browser: [model3d-tour.mp4 — v0.1.0](https://github.com/Lel313/openclaw-model3d-viewer/releases/download/v0.1.0/model3d-tour.mp4).*
+
+*Note: GitHub only renders an inline video player for files uploaded through its web editor (CSP blocks committed `.mp4`), so the animated GIF is the inline preview here and the release asset is the full video.*
+
 ![Viewer screenshot](demo/demo.png)
+
+## Quick install
+
+```sh
+git clone https://github.com/Lel313/openclaw-model3d-viewer
+cd openclaw-model3d-viewer
+npm install
+npm run build
+npm run validate
+openclaw plugins install . --force --accept-capabilities
+```
+
+Then **Ctrl+F5** the OpenClaw Control UI and select **Model 3D Viewer** in the sidebar.
+The full walkthrough (prerequisites, what each flag does, verification, uninstall, troubleshooting) is in [Install (step by step)](#install-step-by-step) below.
 
 ## Features
 
@@ -112,10 +134,6 @@ After a backend-only reload, `openclaw plugins reload model3d --wait` also works
 npm run build     # esbuild bundles for node + browser
 npm run validate  # openclaw plugins validate --json
 ```
-
-## Presentation video
-
-See the video asset attached to the [latest release](https://github.com/Lel313/openclaw-model3d-viewer/releases).
 
 ## License
 
