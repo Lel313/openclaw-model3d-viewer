@@ -15,6 +15,7 @@ const SUPPORTED_FORMATS = ["glb", "gltf", "obj", "stl", "ply", "fbx"] as const;
 type SupportedFormat = (typeof SUPPORTED_FORMATS)[number];
 
 const DEFAULT_COLOR = "#8899bb";
+const SELECT_COLOR = 0xff8c21;
 
 export default defineControlUiPlugin({
   id: contract.pluginId,
@@ -31,6 +32,7 @@ export default defineControlUiPlugin({
         let currentFile: File | null = null;
         let modelRoot: THREE.Group | null = null;
         let attachedObject: THREE.Object3D | null = null;
+        let selectionHelper: THREE.BoxHelper | null = null;
         const stats = { vertices: 0, triangles: 0 };
 
         // ---------- undo / redo history ----------
@@ -58,6 +60,7 @@ export default defineControlUiPlugin({
             return;
           }
           entry.revert();
+          updateGridPosition();
           redoStack.push(entry);
           updateHistoryButtons();
           setStatus(`Undid: ${entry.label}. Ctrl+Z again for the previous change.`);
@@ -70,6 +73,7 @@ export default defineControlUiPlugin({
             return;
           }
           entry.apply();
+          updateGridPosition();
           undoStack.push(entry);
           updateHistoryButtons();
           setStatus(`Redid: ${entry.label}.`);
@@ -132,6 +136,18 @@ export default defineControlUiPlugin({
         redoButton.disabled = true;
         redoButton.onclick = () => redo();
 
+        const objectList = document.createElement("div");
+        objectList.className = "model3d-objects model3d-closed";
+
+        const objectsButton = document.createElement("button");
+        objectsButton.type = "button";
+        objectsButton.textContent = "Objects";
+        objectsButton.onclick = () => {
+          const closed = objectList.classList.toggle("model3d-closed");
+          objectsButton.classList.toggle("model3d-active", !closed);
+          refreshObjectList();
+        };
+
         const modes: { mode: "translate" | "rotate" | "scale"; label: string }[] = [
           { mode: "translate", label: "Move" },
           { mode: "rotate", label: "Rotate" },
@@ -182,6 +198,7 @@ export default defineControlUiPlugin({
           resetButton,
           undoButton,
           redoButton,
+          objectsButton,
           modeGroup,
           colorInput,
           colorButton,
@@ -189,6 +206,7 @@ export default defineControlUiPlugin({
           wireframeInput,
         );
         panel.append(toolbar);
+        panel.append(objectList);
 
         const view = document.createElement("div");
         view.className = "model3d-view";
@@ -248,6 +266,7 @@ export default defineControlUiPlugin({
                   apply: () => restoreTransform(object, after),
                   revert: () => restoreTransform(object, before),
                 });
+                updateGridPosition();
               }
             }
           }
@@ -279,6 +298,10 @@ export default defineControlUiPlugin({
         function tick(): void {
           if (disposed) return;
           controls.update();
+          if (selectionHelper && attachedObject) {
+            selectionHelper.update();
+            selectionHelper.visible = attachedObject.visible;
+          }
           renderer.render(scene, camera);
           rafId = requestAnimationFrame(tick);
         }
@@ -296,15 +319,93 @@ export default defineControlUiPlugin({
           pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
           pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
           raycaster.setFromCamera(pointer, camera);
-          const hits = raycaster.intersectObject(modelRoot, true);
+          const visibleMeshes = meshesOf(modelRoot).filter((mesh) => mesh.visible);
+          const hits = raycaster.intersectObjects(visibleMeshes, false);
           const mesh = hits.find((hit) => hit.object instanceof THREE.Mesh);
+          selectMesh(mesh ? (mesh.object as THREE.Mesh) : null);
+        }
+
+        function objectDisplayName(mesh: THREE.Mesh, index: number): string {
+          const name = mesh.name.trim();
+          return name !== "" ? name : `Object ${index + 1}`;
+        }
+
+        function selectMesh(mesh: THREE.Mesh | null): void {
+          if (selectionHelper) {
+            scene.remove(selectionHelper);
+            selectionHelper.dispose();
+            selectionHelper = null;
+          }
+          attachedObject = mesh;
           if (mesh) {
-            transform.attach(mesh.object);
-            attachedObject = mesh.object;
+            // orange bounding-box outline: makes the current selection obvious
+            selectionHelper = new THREE.BoxHelper(mesh, SELECT_COLOR);
+            scene.add(selectionHelper);
+            transform.attach(mesh);
           } else {
             transform.detach();
-            attachedObject = null;
           }
+          refreshObjectList();
+        }
+
+        function refreshObjectList(): void {
+          objectList.textContent = "";
+          if (!modelRoot) {
+            const empty = document.createElement("div");
+            empty.className = "model3d-obj-empty";
+            empty.textContent = "Open a model to list its objects.";
+            objectList.append(empty);
+            objectsButton.textContent = "Objects";
+            return;
+          }
+          const meshes = meshesOf(modelRoot);
+          meshes.forEach((mesh, index) => {
+            const row = document.createElement("div");
+            row.className = "model3d-obj-row";
+            const displayName = objectDisplayName(mesh, index);
+            const nameButton = document.createElement("button");
+            nameButton.type = "button";
+            nameButton.className = "model3d-obj-name";
+            nameButton.textContent = mesh === attachedObject ? `▸ ${displayName}` : displayName;
+            nameButton.setAttribute("aria-label", mesh === attachedObject ? `${displayName} (selected)` : `Select ${displayName}`);
+            nameButton.onclick = () => selectMesh(mesh);
+            if (mesh === attachedObject) row.classList.add("model3d-selected");
+            const toggleButton = document.createElement("button");
+            toggleButton.type = "button";
+            toggleButton.className = "model3d-obj-toggle";
+            toggleButton.textContent = mesh.visible ? "Hide" : "Show";
+            toggleButton.setAttribute("aria-label", mesh.visible ? `Hide ${displayName}` : `Show ${displayName}`);
+            toggleButton.onclick = () => toggleMeshVisibility(mesh);
+            if (!mesh.visible) row.classList.add("model3d-hidden");
+            row.append(nameButton, toggleButton);
+            objectList.append(row);
+          });
+          objectsButton.textContent = `Objects · ${meshes.length}`;
+        }
+
+        function toggleMeshVisibility(mesh: THREE.Mesh): void {
+          const before = mesh.visible;
+          mesh.visible = !before;
+          const label = mesh.name.trim() || "object";
+          pushHistory({
+            label: `${mesh.visible ? "show" : "hide"} ${label}`,
+            apply: () => {
+              mesh.visible = !before;
+            },
+            revert: () => {
+              mesh.visible = before;
+            },
+          });
+          refreshObjectList();
+          setStatus(`${mesh.visible ? "Shown" : "Hidden"} ${label} — Ctrl+Z undoes it.`);
+        }
+
+        function updateGridPosition(): void {
+          if (!modelRoot) return;
+          const box = new THREE.Box3().setFromObject(modelRoot);
+          if (box.isEmpty()) return;
+          // keep the grid as a floor: always below everything
+          grid.position.y = box.min.y;
         }
 
         function defaultMaterial(): THREE.MeshStandardMaterial {
@@ -463,6 +564,7 @@ export default defineControlUiPlugin({
               apply: () => restoreTransform(object, after),
               revert: () => restoreTransform(object, before),
             });
+            updateGridPosition();
             return;
           }
           const meshes = meshesFilteredBy(modelRoot, command.mesh);
@@ -547,6 +649,7 @@ export default defineControlUiPlugin({
             scene.remove(modelRoot);
             disposeObject(modelRoot);
             modelRoot = null;
+            selectMesh(null);
           }
 
           const wrapper = new THREE.Group();
@@ -560,17 +663,17 @@ export default defineControlUiPlugin({
           wrapper.position.sub(center);
           scene.add(wrapper);
           modelRoot = wrapper;
+          updateGridPosition();
           currentFile = file;
           currentFormat = extension;
 
           computeStats(wrapper);
           const firstMesh = meshesOf(wrapper)[0];
           if (firstMesh) {
-            transform.attach(firstMesh);
-            attachedObject = firstMesh;
+            selectMesh(firstMesh);
           }
           statsLine.textContent = `${file.name} · ${stats.vertices.toLocaleString()} vertices · ${stats.triangles.toLocaleString()} triangles`;
-          setStatus(`Loaded ${file.name} (${stats.triangles.toLocaleString()} triangles). Drag to orbit, click a mesh to move/rotate/scale it.`);
+          setStatus(`Loaded ${file.name} (${stats.triangles.toLocaleString()} triangles). Drag to orbit, click a mesh or use the Objects list to select, hide, or transform it.`);
 
           void feature
             .invoke("model.register", { name: file.name, format: extension, sizeBytes: file.size })
@@ -732,6 +835,11 @@ export default defineControlUiPlugin({
             resizeObserver.disconnect();
             controls.dispose();
             transform.dispose();
+            if (selectionHelper) {
+              scene.remove(selectionHelper);
+              selectionHelper.dispose();
+              selectionHelper = null;
+            }
             if (modelRoot) disposeObject(modelRoot);
             renderer.dispose();
             panel.remove();
