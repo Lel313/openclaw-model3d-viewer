@@ -1,6 +1,11 @@
 import { Type } from "typebox";
 import { defineFeatureContract } from "openclaw/plugin-sdk/feature-contract";
 
+// The gateway caps session-action payloads at 64 KiB per string and
+// 256 KiB serialized (isPluginJsonValue limits), so large binaries are
+// uploaded in chunks of at most this many base64 characters.
+export const CHUNK_CHAR_LIMIT = 60_000;
+
 const metadataSchema = Type.Object({
   cameraPosition: Type.Array(Type.Number(), { minItems: 3, maxItems: 3 }),
   cameraTarget: Type.Array(Type.Number(), { minItems: 3, maxItems: 3 }),
@@ -77,12 +82,15 @@ export const contract = defineFeatureContract({
     "model.upload": {
       kind: "action",
       description:
-        "Store 3D model file bytes in this installation's state so the model can be reopened from any device. Capped by maxUploadMiB config.",
+        "Store 3D model file bytes in this installation's state so the model can be reopened from any device. Capped by maxUploadMiB config. Large files arrive in base64 chunks (uploadId/chunkIndex/chunkCount) because the gateway caps session-action payloads; the final chunk completes the upload.",
       input: Type.Object({
         name: Type.String({ maxLength: 200 }),
         format: Type.String({ maxLength: 32 }),
         sizeBytes: Type.Number({ minimum: 0 }),
-        dataBase64: Type.String({ maxLength: 16_000_000 }),
+        dataBase64: Type.String({ maxLength: CHUNK_CHAR_LIMIT }),
+        uploadId: Type.Optional(Type.String({ maxLength: 64 })),
+        chunkIndex: Type.Optional(Type.Integer({ minimum: 0, maximum: 511 })),
+        chunkCount: Type.Optional(Type.Integer({ minimum: 1, maximum: 512 })),
       }),
       output: Type.Object({
         ok: Type.Boolean(),
@@ -94,12 +102,15 @@ export const contract = defineFeatureContract({
     "model.snapshot.submit": {
       kind: "action",
       description:
-        "Store a rendered PNG snapshot plus camera/mesh metadata from the 3D Viewer panel so the agent can look at the model at the angle the user framed.",
+        "Store a rendered PNG snapshot plus camera/mesh metadata from the 3D Viewer panel so the agent can look at the model at the angle the user framed. Large PNGs arrive in base64 chunks (uploadId/chunkIndex/chunkCount) because the gateway caps session-action payloads; the final chunk completes the snapshot.",
       input: Type.Object({
         name: Type.String({ maxLength: 200 }),
         format: Type.String({ maxLength: 32 }),
-        pngBase64: Type.String({ maxLength: 8_000_000 }),
+        pngBase64: Type.String({ maxLength: CHUNK_CHAR_LIMIT }),
         metadata: metadataSchema,
+        uploadId: Type.Optional(Type.String({ maxLength: 64 })),
+        chunkIndex: Type.Optional(Type.Integer({ minimum: 0, maximum: 511 })),
+        chunkCount: Type.Optional(Type.Integer({ minimum: 1, maximum: 512 })),
       }),
       output: Type.Object({
         ok: Type.Boolean(),

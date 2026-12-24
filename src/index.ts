@@ -44,6 +44,90 @@ const HEX_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const DEFAULT_MAX_UPLOAD_MIB = 6;
 const DEFAULT_MAX_SNAPSHOT_MIB = 2;
 
+// The gateway caps session-action payloads at 64 KiB per string and
+// 256 KiB serialized (isPluginJsonValue limits), so the viewer sends
+// large binaries in base64 chunks. Chunks are reassembled per uploadId;
+// sessions are pruned by age and count so abandoned uploads cannot
+// accumulate in memory.
+const UPLOAD_SESSION_TTL_MS = 10 * 60 * 1000;
+const MAX_UPLOAD_SESSIONS = 8;
+const MAX_SESSION_ACCUMULATED_MIB = 24;
+
+type UploadSession = {
+  createdAt: number;
+  name: string;
+  format: string;
+  sizeBytes: number;
+  chunks: (string | undefined)[];
+  received: number;
+  expected: number;
+  accumulatedChars: number;
+};
+
+const uploadSessions = new Map<string, UploadSession>();
+
+function pruneUploadSessions(): void {
+  const now = Date.now();
+  for (const [uploadId, session] of uploadSessions) {
+    if (now - session.createdAt > UPLOAD_SESSION_TTL_MS) uploadSessions.delete(uploadId);
+  }
+  if (uploadSessions.size <= MAX_UPLOAD_SESSIONS) return;
+  const byAge = [...uploadSessions.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt);
+  for (const [uploadId] of byAge.slice(0, uploadSessions.size - MAX_UPLOAD_SESSIONS)) {
+    uploadSessions.delete(uploadId);
+  }
+}
+
+type ChunkMeta = { name: string; format: string; sizeBytes: number; metadata?: SnapshotMeta };
+
+type CollectResult = {
+  pending: boolean;
+  base64?: string;
+  meta?: ChunkMeta;
+  error?: string;
+};
+
+function collectChunks(
+  input: { uploadId?: string; chunkIndex?: number; chunkCount?: number },
+  chunk: string,
+  meta: ChunkMeta,
+): CollectResult {
+  const uploadId = input.uploadId ?? "";
+  if (uploadId === "") {
+    // single-shot payload (small enough to fit one session action)
+    return { pending: false, base64: chunk, meta };
+  }
+  const expected = input.chunkCount ?? 1;
+  const index = input.chunkIndex ?? 0;
+  let session = uploadSessions.get(uploadId);
+  if (!session || session.expected !== expected || session.name !== meta.name || session.format !== meta.format) {
+    session = {
+      createdAt: Date.now(),
+      name: meta.name,
+      format: meta.format,
+      sizeBytes: meta.sizeBytes,
+      chunks: new Array(expected),
+      received: 0,
+      expected,
+      accumulatedChars: 0,
+    };
+    uploadSessions.set(uploadId, session);
+  }
+  if (index >= expected || session.chunks[index] !== undefined) {
+    return { pending: false, error: `Chunk ${index} is out of range or duplicated for upload ${uploadId}. Restart the upload.` };
+  }
+  if (session.accumulatedChars + chunk.length > MAX_SESSION_ACCUMULATED_MIB * 1024 * 1024) {
+    return { pending: false, error: `Upload exceeds the ${MAX_SESSION_ACCUMULATED_MIB} MiB reassembly cap.` };
+  }
+  session.chunks[index] = chunk;
+  session.received += 1;
+  session.accumulatedChars += chunk.length;
+  if (session.received < session.expected) return { pending: true };
+  const base64 = session.chunks.join("");
+  uploadSessions.delete(uploadId);
+  return { pending: false, base64, meta };
+}
+
 function stateRoot(): string {
   return path.join(resolveStateDir(), "model3d");
 }
@@ -226,7 +310,15 @@ export default defineFeaturePlugin({
       },
 
       "model.upload": (input) => {
-        const buffer = Buffer.from(input.dataBase64, "base64");
+        pruneUploadSessions();
+        const collected = collectChunks(input, input.dataBase64, {
+          name: input.name,
+          format: input.format,
+          sizeBytes: input.sizeBytes,
+        });
+        if (collected.error) return { ok: false, modelId: "", stored: false, error: collected.error };
+        if (collected.pending) return { ok: true, modelId: "", stored: false };
+        const buffer = Buffer.from(collected.base64 ?? "", "base64");
         if (buffer.length === 0) {
           return { ok: false, modelId: "", stored: false, error: "Empty or invalid base64 payload." };
         }
@@ -250,7 +342,16 @@ export default defineFeaturePlugin({
       },
 
       "model.snapshot.submit": (input) => {
-        const buffer = Buffer.from(input.pngBase64, "base64");
+        pruneUploadSessions();
+        const collected = collectChunks(input, input.pngBase64, {
+          name: input.name,
+          format: input.format,
+          sizeBytes: 0,
+          metadata: input.metadata,
+        });
+        if (collected.error) return { ok: false, modelId: "", snapshotPath: "", error: collected.error };
+        if (collected.pending) return { ok: true, modelId: "", snapshotPath: "" };
+        const buffer = Buffer.from(collected.base64 ?? "", "base64");
         if (buffer.length === 0) {
           return { ok: false, modelId: "", snapshotPath: "", error: "Empty or invalid PNG payload." };
         }

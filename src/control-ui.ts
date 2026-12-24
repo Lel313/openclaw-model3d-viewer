@@ -653,6 +653,43 @@ export default defineControlUiPlugin({
           return btoa(result);
         }
 
+        // The gateway caps session-action payloads at 64 KiB per string, so
+        // large binaries travel as sequential base64 chunks that the gateway
+        // reassembles per uploadId (see collectChunks in the backend).
+        const CHUNK_CHAR_LIMIT = 60_000;
+        const invokeLoose = feature.invoke.bind(feature) as unknown as (
+          operation: string,
+          payload: Record<string, unknown>,
+        ) => Promise<Record<string, unknown>>;
+
+        async function invokeChunked(
+          operation: string,
+          meta: Record<string, unknown>,
+          fieldName: string,
+          base64: string,
+        ): Promise<Record<string, unknown>> {
+          const chunks: string[] = [];
+          for (let offset = 0; offset < base64.length; offset += CHUNK_CHAR_LIMIT) {
+            chunks.push(base64.slice(offset, offset + CHUNK_CHAR_LIMIT));
+          }
+          if (chunks.length === 0) chunks.push(""); // let the backend report the empty payload
+          if (chunks.length === 1) {
+            return await invokeLoose(operation, { ...meta, [fieldName]: chunks[0] });
+          }
+          const uploadId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+          let result: Record<string, unknown> = {};
+          for (let index = 0; index < chunks.length; index += 1) {
+            result = await invokeLoose(operation, {
+              ...meta,
+              [fieldName]: chunks[index],
+              uploadId,
+              chunkIndex: index,
+              chunkCount: chunks.length,
+            });
+          }
+          return result;
+        }
+
         async function loadFile(file: File): Promise<void> {
           const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
           if (!SUPPORTED_FORMATS.includes(extension as SupportedFormat)) {
@@ -755,12 +792,12 @@ export default defineControlUiPlugin({
           };
           captureButton.disabled = true;
           try {
-            const result = await feature.invoke("model.snapshot.submit", {
-              name: currentFile.name,
-              format: currentFormat,
-              pngBase64: base64,
-              metadata,
-            });
+            const result = await invokeChunked(
+              "model.snapshot.submit",
+              { name: currentFile.name, format: currentFormat, metadata },
+              "pngBase64",
+              base64,
+            );
             if (context.signal.aborted) return;
             if (result.ok) {
               setStatus("View captured. Now say « look at the model » and the agent will see it from this angle.");
@@ -791,12 +828,12 @@ export default defineControlUiPlugin({
           uploadButton.disabled = true;
           try {
             const bytes = new Uint8Array(await currentFile.arrayBuffer());
-            const result = await feature.invoke("model.upload", {
-              name: currentFile.name,
-              format: currentFormat,
-              sizeBytes: currentFile.size,
-              dataBase64: bytesToBase64(bytes),
-            });
+            const result = await invokeChunked(
+              "model.upload",
+              { name: currentFile.name, format: currentFormat, sizeBytes: currentFile.size },
+              "dataBase64",
+              bytesToBase64(bytes),
+            );
             if (context.signal.aborted) return;
             if (result.stored) {
               setStatus(`Stored on the server (${result.modelId}) — reopenable from any device with access to this OpenClaw installation.`);
