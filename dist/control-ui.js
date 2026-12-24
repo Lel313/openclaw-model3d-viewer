@@ -32,14 +32,26 @@ export default defineControlUiPlugin({
                 const undoStack = [];
                 const redoStack = [];
                 const MAX_HISTORY = 50;
+                // While the load-time journal replay restores past agent edits, those
+                // entries are state restoration, not user actions: they must not
+                // pollute the undo stack (otherwise Ctrl+Z « does nothing » half the
+                // time — it undoes a replayed edit instead of the user's last one).
+                let replayMode = false;
                 function updateHistoryButtons() {
                     undoButton.disabled = undoStack.length === 0;
                     redoButton.disabled = redoStack.length === 0;
                 }
                 function pushHistory(entry) {
+                    if (replayMode)
+                        return;
                     undoStack.push(entry);
                     if (undoStack.length > MAX_HISTORY)
                         undoStack.shift();
+                    redoStack.length = 0;
+                    updateHistoryButtons();
+                }
+                function clearHistory() {
+                    undoStack.length = 0;
                     redoStack.length = 0;
                     updateHistoryButtons();
                 }
@@ -51,6 +63,7 @@ export default defineControlUiPlugin({
                     }
                     entry.revert();
                     updateGridPosition();
+                    refreshObjectList();
                     redoStack.push(entry);
                     updateHistoryButtons();
                     setStatus(`Undid: ${entry.label}. Ctrl+Z again for the previous change.`);
@@ -63,6 +76,7 @@ export default defineControlUiPlugin({
                     }
                     entry.apply();
                     updateGridPosition();
+                    refreshObjectList();
                     undoStack.push(entry);
                     updateHistoryButtons();
                     setStatus(`Redid: ${entry.label}.`);
@@ -183,9 +197,13 @@ export default defineControlUiPlugin({
                 const controls = new OrbitControls(camera, renderer.domElement);
                 controls.enableDamping = true;
                 const transform = new TransformControls(camera, renderer.domElement);
+                let gizmoDragging = false;
+                let pointerStart = null;
+                let gizmoTouched = false;
                 let dragBefore = null;
                 transform.addEventListener("dragging-changed", (event) => {
                     controls.enabled = !event.value;
+                    gizmoDragging = Boolean(event.value);
                     if (event.value) {
                         if (attachedObject) {
                             dragBefore = {
@@ -229,7 +247,34 @@ export default defineControlUiPlugin({
                 scene.add(grid);
                 const raycaster = new THREE.Raycaster();
                 const pointer = new THREE.Vector2();
-                renderer.domElement.addEventListener("pointerdown", (event) => pickMesh(event));
+                // Selection happens on click (pointerup without movement), never on
+                // pointerdown: picking on pointerdown re-selected whatever mesh lay
+                // under the cursor while a gizmo drag was in progress — dragging a
+                // small part would snap the gizmo to the fuselage instead. Orbit
+                // drags (moved > slop) and gizmo interactions no longer change the
+                // selection at all.
+                const CLICK_SLOP_PX = 6;
+                renderer.domElement.addEventListener("pointerdown", (event) => {
+                    pointerStart = { x: event.clientX, y: event.clientY };
+                    gizmoTouched = transform.axis !== null || gizmoDragging;
+                });
+                renderer.domElement.addEventListener("pointerup", (event) => {
+                    const start = pointerStart;
+                    pointerStart = null;
+                    if (gizmoTouched || gizmoDragging) {
+                        gizmoTouched = false;
+                        return;
+                    }
+                    if (!start)
+                        return;
+                    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > CLICK_SLOP_PX)
+                        return;
+                    pickMesh(event);
+                });
+                renderer.domElement.addEventListener("pointercancel", () => {
+                    pointerStart = null;
+                    gizmoTouched = false;
+                });
                 function resize() {
                     const width = view.clientWidth || 320;
                     const height = view.clientHeight || 240;
@@ -607,6 +652,9 @@ export default defineControlUiPlugin({
                         modelRoot = null;
                         selectMesh(null);
                     }
+                    // A fresh model means a fresh history: stale entries from the
+                    // previous model would make Ctrl+Z silently « do nothing ».
+                    clearHistory();
                     const wrapper = new THREE.Group();
                     wrapper.add(object);
                     const box = new THREE.Box3().setFromObject(wrapper);
@@ -634,6 +682,7 @@ export default defineControlUiPlugin({
                         if (!context.signal.aborted && result.ok) {
                             currentModelId = result.modelId;
                             syncCursor = 0;
+                            pendingReplay = true;
                             setStatus(`Loaded ${file.name} · registered server-side (${result.modelId}). The agent can now edit it live in this panel.`);
                         }
                     })
@@ -734,7 +783,14 @@ export default defineControlUiPlugin({
                 });
                 const onKeyDown = (event) => {
                     const target = event.target;
-                    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)
+                    // Only skip the shortcut for controls that can receive typed text.
+                    // Checkbox/color/range/file inputs keep focus on themselves but are
+                    // not text editors — swallowing Ctrl+Z there made undo feel broken
+                    // « half the time » (e.g. right after toggling Wireframe).
+                    const editableText = target instanceof HTMLTextAreaElement ||
+                        (target instanceof HTMLInputElement &&
+                            !["checkbox", "color", "range", "file", "radio", "button"].includes(target.type));
+                    if (editableText)
                         return;
                     if (!event.ctrlKey && !event.metaKey)
                         return;
@@ -756,6 +812,9 @@ export default defineControlUiPlugin({
                 // ---------- live agent edits (v2): poll the gateway journal ----------
                 let currentModelId = "";
                 let syncCursor = 0;
+                // The first sync after a load replays the whole journal to restore
+                // the model's last state. That replay must not enter the undo stack.
+                let pendingReplay = false;
                 const SYNC_INTERVAL_MS = 700;
                 const syncTimer = window.setInterval(() => {
                     if (disposed || !modelRoot || !currentModelId)
@@ -766,11 +825,19 @@ export default defineControlUiPlugin({
                         if (disposed || context.signal.aborted || !result.ok || !result.exists)
                             return;
                         const commands = result.commands;
+                        const isReplay = pendingReplay;
+                        pendingReplay = false;
                         syncCursor = result.revision;
                         if (commands.length === 0)
                             return;
+                        replayMode = isReplay;
                         for (const command of commands)
                             applyEditCommand(command);
+                        replayMode = false;
+                        if (isReplay) {
+                            setStatus(`Restored ${commands.length} previous agent edit${commands.length === 1 ? "" : "s"} from the journal.`);
+                            return;
+                        }
                         view.classList.add("model3d-live-flash");
                         window.setTimeout(() => view.classList.remove("model3d-live-flash"), 700);
                         setStatus(`Agent applied ${commands.length} edit${commands.length === 1 ? "" : "s"} live — Ctrl+Z undoes them.`);

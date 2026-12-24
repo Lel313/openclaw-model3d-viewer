@@ -2,7 +2,7 @@
   "id": "model3d",
   "name": "Model 3D Viewer",
   "description": "Three.js 3D model viewer for OpenClaw: open glTF/GLB/OBJ/STL/PLY/FBX models locally in the browser panel, send a framed view to chat so the agent can look at it, and keep a server-side registry of opened models.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "homepage": "https://github.com/Lel313/openclaw-model3d-viewer",
   "categories": [
     "developer-tools"
@@ -23,9 +23,9 @@
     "onStartup": true
   },
   "controlUi": {
-    "entry": "dist/control-ui/d09b73d66f256fb2613bf1dc70f52a4e493850489b32826580e839797a942d22/index.js",
+    "entry": "dist/control-ui/f779677e7880009d5f0cfe6672b5dd87332c8bc29418fbc7969f89d619c22acb/index.js",
     "styles": [
-      "dist/control-ui/d09b73d66f256fb2613bf1dc70f52a4e493850489b32826580e839797a942d22/index.css"
+      "dist/control-ui/f779677e7880009d5f0cfe6672b5dd87332c8bc29418fbc7969f89d619c22acb/index.css"
     ]
   },
   "contracts": {
