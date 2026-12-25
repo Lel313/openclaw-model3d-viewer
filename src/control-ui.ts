@@ -17,6 +17,22 @@ type SupportedFormat = (typeof SUPPORTED_FORMATS)[number];
 const DEFAULT_COLOR = "#8899bb";
 const SELECT_COLOR = 0xff8c21;
 
+// Mobile Control UI can rebuild a sidebar panel while it is in use: the
+// running instance is disposed and a fresh one mounts (this looked like
+// « the panel reloaded » when picking a model). When that happens mid-load,
+// the remounted instance must still bring the model back, so an in-flight
+// load is handed across panel instances through this module-level state.
+type PendingLoad = {
+  fileName: string;
+  format: string;
+  modelId: string;
+  startedAt: number;
+  // 0 while registration/storage is still in flight, then the store time.
+  storedAt: number;
+};
+const PENDING_LOAD_TTL_MS = 120_000;
+let pendingLoad: PendingLoad | null = null;
+
 export default defineControlUiPlugin({
   id: contract.pluginId,
   activate(host) {
@@ -239,6 +255,18 @@ export default defineControlUiPlugin({
         const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
         renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
         view.append(renderer.domElement);
+        // Mobile browsers drop the WebGL context when a tab sleeps or runs
+        // low on memory; three.js does not recover by itself. Pause cleanly
+        // and resume when the context comes back instead of a black canvas.
+        renderer.domElement.addEventListener("webglcontextlost", (event) => {
+          event.preventDefault();
+          setStatus("Graphics context lost (the browser may drop it while the tab sleeps) — rendering paused until it is restored.", true);
+        });
+        renderer.domElement.addEventListener("webglcontextrestored", () => {
+          resize();
+          renderer.render(scene, camera);
+          setStatus("Graphics context restored — rendering resumed.");
+        });
 
         const controls = new OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
@@ -743,9 +771,16 @@ export default defineControlUiPlugin({
             return;
           }
           setStatus(`Loading ${file.name}…`);
+          // a manual load always wins over session restore
+          cancelRestore();
           const data = await file.arrayBuffer();
+          // Register and store the bytes independently of this panel
+          // instance: if the host rebuilds the panel mid-load, the chunks
+          // keep flowing and the remounted instance picks the load up from
+          // the pendingLoad handoff instead of coming back empty.
+          void registerAndStore(file, extension, data);
           const object = await parseModelBytes(data, extension);
-          if (!object || context.signal.aborted) return;
+          if (!object || disposed || context.signal.aborted) return;
 
           assembleScene(object, file.name, extension);
           currentFile = file;
@@ -755,28 +790,37 @@ export default defineControlUiPlugin({
           if (firstMesh) {
             selectMesh(firstMesh);
           }
+          savePanelState(true); // don't wait for the next autosave tick
           setStatus(`Loaded ${file.name} (${stats.triangles.toLocaleString()} triangles). Drag to orbit, click a mesh or use the Objects list to select, hide, or transform it.`);
+        }
 
-          void (async () => {
-            try {
-              const result = await feature.invoke("model.register", { name: file.name, format: extension, sizeBytes: file.size });
-              if (context.signal.aborted || !result.ok) return;
-              currentModelId = result.modelId;
-              syncCursor = 0;
-              pendingReplay = true;
-              // keep the bytes server-side so reopening the panel later —
-              // on this or any other device — restores this model and view
-              const stored = await storeBytesOnServer(file, extension);
-              if (context.signal.aborted) return;
-              setStatus(
-                stored?.stored
-                  ? `Loaded ${file.name} · stored on the server (${result.modelId}) — reopening it later restores this view on any device. The agent can edit it live.`
-                  : `Loaded ${file.name} · registered server-side (${result.modelId}). The agent can now edit it live in this panel.`,
-              );
-            } catch {
-              // registry/storage is best-effort; the viewer still works offline
-            }
-          })();
+        // Server registration + byte storage, decoupled from the panel
+        // lifetime: even when the host rebuilds the panel mid-upload, the
+        // model still lands server-side and stays restorable everywhere.
+        async function registerAndStore(file: File, format: string, data: ArrayBuffer): Promise<void> {
+          try {
+            const result = await feature.invoke("model.register", { name: file.name, format, sizeBytes: file.size });
+            if (!result.ok) return;
+            const modelId = typeof result.modelId === "string" ? result.modelId : "";
+            const entry: PendingLoad = { fileName: file.name, format, modelId, startedAt: Date.now(), storedAt: 0 };
+            pendingLoad = entry;
+            currentModelId = modelId;
+            syncCursor = 0;
+            pendingReplay = true;
+            savePanelState(true);
+            // keep the bytes server-side so reopening the panel later —
+            // on this or any other device — restores this model and view
+            const stored = await storeBytesOnServer(file, format, data);
+            if (stored?.stored && pendingLoad === entry) entry.storedAt = Date.now();
+            if (disposed || context.signal.aborted) return;
+            setStatus(
+              stored?.stored
+                ? `Loaded ${file.name} · stored on the server (${modelId}) — reopening it later restores this view on any device. The agent can edit it live.`
+                : `Loaded ${file.name} · registered server-side (${modelId}). The agent can now edit it live in this panel.`,
+            );
+          } catch {
+            // registry/storage is best-effort; the viewer still works offline
+          }
         }
 
         async function captureView(): Promise<void> {
@@ -819,9 +863,9 @@ export default defineControlUiPlugin({
 
         const SERVER_UPLOAD_CAP_MIB = 6;
 
-        async function storeBytesOnServer(file: File, format: string): Promise<Record<string, unknown> | null> {
+        async function storeBytesOnServer(file: File, format: string, data?: ArrayBuffer): Promise<Record<string, unknown> | null> {
           if (file.size > SERVER_UPLOAD_CAP_MIB * 1024 * 1024) return null;
-          const bytes = new Uint8Array(await file.arrayBuffer());
+          const bytes = new Uint8Array(data ?? await file.arrayBuffer());
           return await invokeChunked(
             "model.upload",
             { name: file.name, format, sizeBytes: file.size },
@@ -901,7 +945,7 @@ export default defineControlUiPlugin({
         // Camera, target, selection and hidden objects are autosaved per
         // model so a closed page reopens the same model with the same view
         // on any device (model.fetch streams the stored bytes back).
-        const PANEL_SAVE_INTERVAL_MS = 5000;
+        const PANEL_SAVE_INTERVAL_MS = 12_000;
         type SavedPanelState = {
           savedAt: string;
           fileName: string;
@@ -931,7 +975,10 @@ export default defineControlUiPlugin({
           };
         }
 
-        function savePanelState(): void {
+        function savePanelState(force = false): void {
+          // Phone tabs sleep often: skip periodic saves while hidden (one
+          // forced save still happens on hide/wake via visibilitychange).
+          if (document.hidden && !force) return;
           const state = collectPanelState();
           if (!state) return;
           const json = JSON.stringify(state);
@@ -943,6 +990,10 @@ export default defineControlUiPlugin({
         }
 
         const panelSaveTimer = window.setInterval(savePanelState, PANEL_SAVE_INTERVAL_MS);
+        const onVisibilityChange = (): void => {
+          savePanelState(true);
+        };
+        document.addEventListener("visibilitychange", onVisibilityChange);
 
         async function fetchStoredModel(modelId: string): Promise<ArrayBuffer | null> {
           let base64 = "";
@@ -964,18 +1015,86 @@ export default defineControlUiPlugin({
           return bytes.buffer;
         }
 
+        // If the panel gets rebuilt while a restore is still waiting for
+        // server state (registration/upload in flight), keep trying for a
+        // bounded time instead of coming back empty.
+        const RESTORE_RETRY_MS = 2_000;
+        const RESTORE_GIVE_UP_MS = 30_000;
+        const HANDOFF_REGISTER_WAIT_MS = 8_000;
+        const HANDOFF_STORE_WAIT_MS = 20_000;
+        let restoreTimer = 0;
+        let restoreStartedAt = 0;
+
+        function cancelRestore(): void {
+          window.clearTimeout(restoreTimer);
+          restoreTimer = 0;
+          restoreStartedAt = 0;
+        }
+
+        function scheduleRestoreRetry(): void {
+          if (disposed || context.signal.aborted || restoreTimer !== 0) return;
+          if (Date.now() - restoreStartedAt > RESTORE_GIVE_UP_MS) return;
+          restoreTimer = window.setTimeout(() => {
+            restoreTimer = 0;
+            void restoreLastPanel();
+          }, RESTORE_RETRY_MS);
+        }
+
         async function restoreLastPanel(): Promise<void> {
-          if (modelRoot) return;
+          if (modelRoot || disposed || context.signal.aborted) return;
+          if (restoreStartedAt === 0) restoreStartedAt = Date.now();
+          const now = Date.now();
+          // A load in flight when the previous panel instance was rebuilt
+          // (mobile sidebar regions do this) wins over older sessions:
+          // finish bringing that model up once its bytes land.
+          const handoff = pendingLoad !== null && now - pendingLoad.startedAt < PENDING_LOAD_TTL_MS ? { ...pendingLoad } : null;
+          if (handoff !== null) {
+            if (handoff.modelId !== "" && handoff.storedAt > 0) {
+              const bytes = await fetchStoredModel(handoff.modelId);
+              if (bytes && !disposed && !modelRoot) {
+                const object = await parseModelBytes(bytes, handoff.format);
+                if (object && !disposed && !modelRoot) {
+                  assembleScene(object, handoff.fileName, handoff.format);
+                  currentModelId = handoff.modelId;
+                  syncCursor = 0;
+                  pendingReplay = true;
+                  const root = modelRoot;
+                  if (root) {
+                    const meshes = meshesOf(root);
+                    selectMesh(meshes[0] ?? null);
+                    refreshObjectList();
+                    savePanelState(true);
+                    setStatus(`Reopened ${handoff.fileName} — the load interrupted by the panel rebuild finished; the agent can edit it live.`);
+                  }
+                  return;
+                }
+              }
+              scheduleRestoreRetry();
+              return;
+            }
+            if (
+              (handoff.modelId === "" && now - handoff.startedAt < HANDOFF_REGISTER_WAIT_MS) ||
+              (handoff.modelId !== "" && handoff.storedAt === 0 && now - handoff.startedAt < HANDOFF_STORE_WAIT_MS)
+            ) {
+              // registration or byte storage still in flight on the
+              // previous panel instance: wait a bit, then try again
+              scheduleRestoreRetry();
+              return;
+            }
+          }
           try {
             const result = await feature.invoke("model.panel.last", {});
             if (!result.found || !result.modelId || !result.state || context.signal.aborted) return;
-            const state = result.state;
-            const bytes = await fetchStoredModel(result.modelId);
-            if (!bytes || context.signal.aborted || modelRoot) return;
+            const state = result.state as SavedPanelState;
+            const bytes = await fetchStoredModel(String(result.modelId));
+            if (!bytes || context.signal.aborted || modelRoot) {
+              scheduleRestoreRetry(); // bytes may still be uploading
+              return;
+            }
             const object = await parseModelBytes(bytes, state.format);
             if (!object || context.signal.aborted || modelRoot) return;
             assembleScene(object, state.fileName, state.format);
-            currentModelId = result.modelId;
+            currentModelId = String(result.modelId);
             syncCursor = 0;
             pendingReplay = true;
             camera.position.set(state.cameraPosition[0], state.cameraPosition[1], state.cameraPosition[2]);
@@ -1008,7 +1127,7 @@ export default defineControlUiPlugin({
         let pendingReplay = false;
         const SYNC_INTERVAL_MS = 700;
         const syncTimer = window.setInterval(() => {
-          if (disposed || !modelRoot || !currentModelId) return;
+          if (disposed || document.hidden || !modelRoot || !currentModelId) return;
           void feature
             .invoke("model.sync", { modelId: currentModelId, cursor: syncCursor })
             .then((result) => {
@@ -1058,8 +1177,10 @@ export default defineControlUiPlugin({
             cancelAnimationFrame(rafId);
             window.clearInterval(syncTimer);
             window.clearInterval(panelSaveTimer);
-            savePanelState();
+            cancelRestore();
+            savePanelState(true);
             document.removeEventListener("keydown", onKeyDown);
+            document.removeEventListener("visibilitychange", onVisibilityChange);
             resizeObserver.disconnect();
             controls.dispose();
             transform.dispose();
