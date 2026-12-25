@@ -44,6 +44,8 @@ The full walkthrough (prerequisites, what each flag does, verification, uninstal
   - Reset view
   - **Undo / Redo** (buttons + `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`, 50-step history)
 - **Agent vision loop:** *Capture* sends a PNG snapshot of the canvas plus metadata to the Gateway, so the agent can inspect the model you are looking at ("look at the model")
+- **Agent-triggered capture (v0.3.3):** the `model3d_capture` tool makes the open panel render its current camera view and return the snapshot — no manual "Send view to chat" click needed; the call waits up to 15 s for the panel and fails with a clear message when no panel is open
+- **Session persistence (v0.3.3):** camera, target, selection and hidden objects are autosaved per model; opening a model also stores its bytes server-side, so closing the OpenClaw page and coming back — on this or any other device — reopens the same model with the same view
 - **Live agent edits (v0.2.0):** the agent can change the model while you watch — moves, rotations, colors, wireframe appear in your open panel within ~1 s (flash + status line), and **Ctrl+Z undoes them too** (shared undo stack)
 - **Server-side model registry:** models you open are registered in the Gateway state dir, so they stay reachable from any device or session
 - **Upload:** push the current model file to the Gateway registry via `model.upload`
@@ -56,8 +58,9 @@ The full walkthrough (prerequisites, what each flag does, verification, uninstal
 | `model3d_list` | List models registered on the Gateway |
 | `model3d_view` | Return the latest snapshot path for a model (the agent reads the image with vision) |
 | `model3d_edit` | Apply live edits (transform / color / wireframe) to a registered model; the open panel shows them in real time |
+| `model3d_capture` | Render the open panel's current view and return the snapshot path + metadata (waits up to 15 s for the panel) |
 
-Backend operations: `models.list`, `model.latest`, `model.register`, `model.upload`, `model.snapshot.submit`, `model.remove`, `model.edit` (agent) and `model.sync` (panel polling). State lives under the Gateway state dir (`resolveStateDir()/model3d`: `registry.json`, `snapshots/`, `models/`, `edits/`).
+Backend operations: `models.list`, `model.latest`, `model.register`, `model.upload`, `model.snapshot.submit`, `model.remove`, `model.edit` (agent), `model.capture` (agent), `model.sync`, `model.panel.save`, `model.panel.last` and `model.fetch` (panel). State lives under the Gateway state dir (`resolveStateDir()/model3d`: `registry.json`, `snapshots/`, `models/`, `edits/`, `panels/`).
 
 ### How live agent edits work (v0.2.0)
 

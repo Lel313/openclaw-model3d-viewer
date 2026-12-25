@@ -16,7 +16,7 @@ const metadataSchema = Type.Object({
     materialColors: Type.Optional(Type.Array(Type.Object({ name: Type.String(), hex: Type.String() }), { maxItems: 64 })),
 });
 const editCommandSchema = Type.Object({
-    kind: Type.Union([Type.Literal("transform"), Type.Literal("color"), Type.Literal("wireframe")]),
+    kind: Type.Union([Type.Literal("transform"), Type.Literal("color"), Type.Literal("wireframe"), Type.Literal("capture")]),
     position: Type.Optional(Type.Array(Type.Number(), { minItems: 3, maxItems: 3 })),
     rotation: Type.Optional(Type.Array(Type.Number(), { minItems: 3, maxItems: 3 })),
     scale: Type.Optional(Type.Array(Type.Number(), { minItems: 3, maxItems: 3 })),
@@ -24,6 +24,15 @@ const editCommandSchema = Type.Object({
     wireframe: Type.Optional(Type.Boolean()),
     mesh: Type.Optional(Type.String({ maxLength: 120 })),
 }, { additionalProperties: false });
+const panelStateSchema = Type.Object({
+    savedAt: Type.String({ maxLength: 40 }),
+    fileName: Type.String({ maxLength: 200 }),
+    format: Type.String({ maxLength: 32 }),
+    cameraPosition: Type.Array(Type.Number(), { minItems: 3, maxItems: 3 }),
+    cameraTarget: Type.Array(Type.Number(), { minItems: 3, maxItems: 3 }),
+    selectionName: Type.Optional(Type.String({ maxLength: 200 })),
+    hiddenNames: Type.Optional(Type.Array(Type.String({ maxLength: 200 }), { maxItems: 512 })),
+});
 const modelEntrySchema = Type.Object({
     id: Type.String(),
     name: Type.String(),
@@ -104,6 +113,55 @@ export const contract = defineFeatureContract({
                 snapshotPath: Type.String(),
                 error: Type.Optional(Type.String()),
             }),
+        },
+        "model.panel.save": {
+            kind: "action",
+            description: "Internal: the 3D Viewer panel stores its session state (camera, target, selection, hidden objects, file name/format) per model so a closed page can reopen the same model with the same view on any device.",
+            input: Type.Object({
+                modelId: Type.String({ maxLength: 128 }),
+                state: panelStateSchema,
+            }),
+            output: Type.Object({ ok: Type.Boolean(), modelId: Type.String() }),
+        },
+        "model.panel.last": {
+            kind: "query",
+            description: "Internal: return the most recently saved viewer session state (model id + camera/selection state), or found:false when no panel session was saved yet.",
+            input: Type.Object({}, { additionalProperties: false }),
+            output: Type.Object({
+                found: Type.Boolean(),
+                modelId: Type.Optional(Type.String()),
+                state: Type.Optional(panelStateSchema),
+                message: Type.Optional(Type.String()),
+            }),
+        },
+        "model.fetch": {
+            kind: "action",
+            description: "Internal: stream one base64 chunk of a model's server-stored bytes (chunkIndex based) so the viewer panel can reopen a stored model from any device.",
+            input: Type.Object({
+                modelId: Type.String({ maxLength: 128 }),
+                chunkIndex: Type.Integer({ minimum: 0, maximum: 1023 }),
+            }),
+            output: Type.Object({
+                ok: Type.Boolean(),
+                modelId: Type.String(),
+                dataBase64: Type.String({ maxLength: CHUNK_CHAR_LIMIT }),
+                chunkCount: Type.Integer({ minimum: 0 }),
+                done: Type.Boolean(),
+                error: Type.Optional(Type.String()),
+            }),
+        },
+        "model.capture": {
+            kind: "action",
+            description: "Trigger the open 3D Viewer panel to render its current camera view and return the snapshot path plus camera/mesh metadata, without the user clicking 'Send view to chat'. Queues a capture command the panel polls; waits up to 15 s for the panel to submit the snapshot. Fails with a message when no panel is open on this installation.",
+            input: Type.Object({ modelId: Type.Optional(Type.String({ maxLength: 128 })) }),
+            output: Type.Object({
+                ok: Type.Boolean(),
+                modelId: Type.Optional(Type.String()),
+                snapshotPath: Type.Optional(Type.String()),
+                metadata: Type.Optional(metadataSchema),
+                message: Type.Optional(Type.String()),
+            }),
+            tool: { name: "model3d_capture", label: "Capture the viewer's current view" },
         },
         "model.remove": {
             kind: "action",

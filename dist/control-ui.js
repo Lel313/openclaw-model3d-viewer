@@ -25,6 +25,7 @@ export default defineControlUiPlugin({
                 let rafId = 0;
                 let currentFormat = "";
                 let currentFile = null;
+                let currentFileName = "";
                 let modelRoot = null;
                 let attachedObject = null;
                 let selectionHelper = null;
@@ -632,48 +633,28 @@ export default defineControlUiPlugin({
                     }
                     return result;
                 }
-                async function loadFile(file) {
-                    const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-                    if (!SUPPORTED_FORMATS.includes(extension)) {
-                        setStatus(`Unsupported format: ${file.name}. Supported: ${SUPPORTED_FORMATS.join(", ")}.`, true);
-                        return;
-                    }
-                    setStatus(`Loading ${file.name}…`);
-                    const data = await file.arrayBuffer();
-                    let object = null;
+                async function parseModelBytes(bytes, format) {
                     try {
-                        if (extension === "glb" || extension === "gltf") {
-                            const url = URL.createObjectURL(file);
-                            try {
-                                object = await new Promise((resolve, reject) => {
-                                    new GLTFLoader().load(url, (gltf) => resolve(gltf.scene), undefined, reject);
-                                });
-                            }
-                            finally {
-                                URL.revokeObjectURL(url);
-                            }
+                        if (format === "glb" || format === "gltf") {
+                            return await new Promise((resolve, reject) => {
+                                new GLTFLoader().parse(bytes, "", (gltf) => resolve(gltf.scene), reject);
+                            });
                         }
-                        else if (extension === "obj") {
-                            object = new OBJLoader().parse(new TextDecoder().decode(data));
-                        }
-                        else if (extension === "stl") {
-                            object = new THREE.Mesh(new STLLoader().parse(data), defaultMaterial());
-                        }
-                        else if (extension === "ply") {
-                            object = new THREE.Mesh(new PLYLoader().parse(data), defaultMaterial());
-                        }
-                        else if (extension === "fbx") {
-                            object = new FBXLoader().parse(data, "");
-                        }
+                        if (format === "obj")
+                            return new OBJLoader().parse(new TextDecoder().decode(bytes));
+                        if (format === "stl")
+                            return new THREE.Mesh(new STLLoader().parse(bytes), defaultMaterial());
+                        if (format === "ply")
+                            return new THREE.Mesh(new PLYLoader().parse(bytes), defaultMaterial());
+                        if (format === "fbx")
+                            return new FBXLoader().parse(bytes, "");
+                        return null;
                     }
-                    catch (error) {
-                        if (context.signal.aborted)
-                            return;
-                        setStatus(`Failed to parse ${file.name}: ${String(error)}`, true);
-                        return;
+                    catch {
+                        return null;
                     }
-                    if (!object || context.signal.aborted)
-                        return;
+                }
+                function assembleScene(object, fileName, format) {
                     if (modelRoot) {
                         scene.remove(modelRoot);
                         disposeObject(modelRoot);
@@ -694,32 +675,55 @@ export default defineControlUiPlugin({
                     wrapper.position.sub(center);
                     scene.add(wrapper);
                     modelRoot = wrapper;
+                    currentFileName = fileName;
+                    currentFormat = format;
                     updateGridPosition();
-                    currentFile = file;
-                    currentFormat = extension;
                     computeStats(wrapper);
-                    const firstMesh = meshesOf(wrapper)[0];
+                    statsLine.textContent = `${fileName} · ${stats.vertices.toLocaleString()} vertices · ${stats.triangles.toLocaleString()} triangles`;
+                }
+                async function loadFile(file) {
+                    const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+                    if (!SUPPORTED_FORMATS.includes(extension)) {
+                        setStatus(`Unsupported format: ${file.name}. Supported: ${SUPPORTED_FORMATS.join(", ")}.`, true);
+                        return;
+                    }
+                    setStatus(`Loading ${file.name}…`);
+                    const data = await file.arrayBuffer();
+                    const object = await parseModelBytes(data, extension);
+                    if (!object || context.signal.aborted)
+                        return;
+                    assembleScene(object, file.name, extension);
+                    currentFile = file;
+                    const root = modelRoot;
+                    const firstMesh = root ? meshesOf(root)[0] : undefined;
                     if (firstMesh) {
                         selectMesh(firstMesh);
                     }
-                    statsLine.textContent = `${file.name} · ${stats.vertices.toLocaleString()} vertices · ${stats.triangles.toLocaleString()} triangles`;
                     setStatus(`Loaded ${file.name} (${stats.triangles.toLocaleString()} triangles). Drag to orbit, click a mesh or use the Objects list to select, hide, or transform it.`);
-                    void feature
-                        .invoke("model.register", { name: file.name, format: extension, sizeBytes: file.size })
-                        .then((result) => {
-                        if (!context.signal.aborted && result.ok) {
+                    void (async () => {
+                        try {
+                            const result = await feature.invoke("model.register", { name: file.name, format: extension, sizeBytes: file.size });
+                            if (context.signal.aborted || !result.ok)
+                                return;
                             currentModelId = result.modelId;
                             syncCursor = 0;
                             pendingReplay = true;
-                            setStatus(`Loaded ${file.name} · registered server-side (${result.modelId}). The agent can now edit it live in this panel.`);
+                            // keep the bytes server-side so reopening the panel later —
+                            // on this or any other device — restores this model and view
+                            const stored = await storeBytesOnServer(file, extension);
+                            if (context.signal.aborted)
+                                return;
+                            setStatus(stored?.stored
+                                ? `Loaded ${file.name} · stored on the server (${result.modelId}) — reopening it later restores this view on any device. The agent can edit it live.`
+                                : `Loaded ${file.name} · registered server-side (${result.modelId}). The agent can now edit it live in this panel.`);
                         }
-                    })
-                        .catch(() => {
-                        // registry is best-effort; the viewer still works offline
-                    });
+                        catch {
+                            // registry/storage is best-effort; the viewer still works offline
+                        }
+                    })();
                 }
                 async function captureView() {
-                    if (!modelRoot || !currentFile) {
+                    if (!modelRoot || !currentFileName) {
                         setStatus("Open a model first.", true);
                         return;
                     }
@@ -737,7 +741,7 @@ export default defineControlUiPlugin({
                     };
                     captureButton.disabled = true;
                     try {
-                        const result = await invokeChunked("model.snapshot.submit", { name: currentFile.name, format: currentFormat, metadata }, "pngBase64", base64);
+                        const result = await invokeChunked("model.snapshot.submit", { name: currentFileName, format: currentFormat, metadata }, "pngBase64", base64);
                         if (context.signal.aborted)
                             return;
                         if (result.ok) {
@@ -756,6 +760,12 @@ export default defineControlUiPlugin({
                     }
                 }
                 const SERVER_UPLOAD_CAP_MIB = 6;
+                async function storeBytesOnServer(file, format) {
+                    if (file.size > SERVER_UPLOAD_CAP_MIB * 1024 * 1024)
+                        return null;
+                    const bytes = new Uint8Array(await file.arrayBuffer());
+                    return await invokeChunked("model.upload", { name: file.name, format, sizeBytes: file.size }, "dataBase64", bytesToBase64(bytes));
+                }
                 async function uploadFile() {
                     if (!currentFile) {
                         setStatus("Open a model first.", true);
@@ -767,15 +777,14 @@ export default defineControlUiPlugin({
                     }
                     uploadButton.disabled = true;
                     try {
-                        const bytes = new Uint8Array(await currentFile.arrayBuffer());
-                        const result = await invokeChunked("model.upload", { name: currentFile.name, format: currentFormat, sizeBytes: currentFile.size }, "dataBase64", bytesToBase64(bytes));
+                        const result = await storeBytesOnServer(currentFile, currentFormat);
                         if (context.signal.aborted)
                             return;
-                        if (result.stored) {
+                        if (result?.stored) {
                             setStatus(`Stored on the server (${result.modelId}) — reopenable from any device with access to this OpenClaw installation.`);
                         }
                         else {
-                            setStatus(`Server storage failed: ${result.error ?? "unknown error"}`, true);
+                            setStatus(`Server storage failed: ${result?.error ?? "unknown error"}`, true);
                         }
                     }
                     catch (error) {
@@ -826,7 +835,108 @@ export default defineControlUiPlugin({
                     }
                 };
                 document.addEventListener("keydown", onKeyDown);
-                setStatus("Open a .glb, .gltf, .obj, .stl, .ply or .fbx file (button or drag & drop). Ctrl+Z / Ctrl+Y undo and redo edits.");
+                setStatus("Open a .glb, .gltf, .obj, .stl, .ply or .fbx file (button or drag & drop). Ctrl+Z / Ctrl+Y undo and redo edits. Reopening OpenClaw restores your last model and view.");
+                // ---------- viewer session persistence ----------
+                // Camera, target, selection and hidden objects are autosaved per
+                // model so a closed page reopens the same model with the same view
+                // on any device (model.fetch streams the stored bytes back).
+                const PANEL_SAVE_INTERVAL_MS = 5000;
+                let lastSavedPanelJson = "";
+                function collectPanelState() {
+                    if (!modelRoot || !currentModelId || !currentFileName)
+                        return null;
+                    const hiddenNames = meshesOf(modelRoot)
+                        .filter((mesh) => !mesh.visible)
+                        .map((mesh) => mesh.name.trim())
+                        .filter((name) => name !== "");
+                    const selectionName = attachedObject ? attachedObject.name.trim() : "";
+                    return {
+                        savedAt: new Date().toISOString(),
+                        fileName: currentFileName,
+                        format: currentFormat,
+                        cameraPosition: camera.position.toArray(),
+                        cameraTarget: controls.target.toArray(),
+                        ...(selectionName !== "" ? { selectionName } : {}),
+                        ...(hiddenNames.length > 0 ? { hiddenNames } : {}),
+                    };
+                }
+                function savePanelState() {
+                    const state = collectPanelState();
+                    if (!state)
+                        return;
+                    const json = JSON.stringify(state);
+                    if (json === lastSavedPanelJson)
+                        return;
+                    lastSavedPanelJson = json;
+                    void feature.invoke("model.panel.save", { modelId: currentModelId, state }).catch(() => {
+                        // persistence is best-effort
+                    });
+                }
+                const panelSaveTimer = window.setInterval(savePanelState, PANEL_SAVE_INTERVAL_MS);
+                async function fetchStoredModel(modelId) {
+                    let base64 = "";
+                    let chunkIndex = 0;
+                    for (;;) {
+                        const result = await invokeLoose("model.fetch", { modelId, chunkIndex });
+                        if (!result.ok)
+                            return null;
+                        const chunk = typeof result.dataBase64 === "string" ? result.dataBase64 : "";
+                        if (chunk === "")
+                            break;
+                        base64 += chunk;
+                        chunkIndex += 1;
+                        if (chunkIndex > 1023)
+                            break;
+                    }
+                    const binary = atob(base64);
+                    const bytes = new Uint8Array(binary.length);
+                    for (let offset = 0; offset < binary.length; offset += 1) {
+                        bytes[offset] = binary.charCodeAt(offset);
+                    }
+                    return bytes.buffer;
+                }
+                async function restoreLastPanel() {
+                    if (modelRoot)
+                        return;
+                    try {
+                        const result = await feature.invoke("model.panel.last", {});
+                        if (!result.found || !result.modelId || !result.state || context.signal.aborted)
+                            return;
+                        const state = result.state;
+                        const bytes = await fetchStoredModel(result.modelId);
+                        if (!bytes || context.signal.aborted || modelRoot)
+                            return;
+                        const object = await parseModelBytes(bytes, state.format);
+                        if (!object || context.signal.aborted || modelRoot)
+                            return;
+                        assembleScene(object, state.fileName, state.format);
+                        currentModelId = result.modelId;
+                        syncCursor = 0;
+                        pendingReplay = true;
+                        camera.position.set(state.cameraPosition[0], state.cameraPosition[1], state.cameraPosition[2]);
+                        controls.target.set(state.cameraTarget[0], state.cameraTarget[1], state.cameraTarget[2]);
+                        controls.update();
+                        const root = modelRoot;
+                        if (!root)
+                            return;
+                        const meshes = meshesOf(root);
+                        for (const name of state.hiddenNames ?? []) {
+                            const mesh = meshes.find((candidate) => candidate.name.trim() === name);
+                            if (mesh)
+                                mesh.visible = false;
+                        }
+                        const selection = state.selectionName
+                            ? meshes.find((mesh) => mesh.name.trim() === state.selectionName)
+                            : undefined;
+                        selectMesh(selection ?? meshes[0] ?? null);
+                        refreshObjectList();
+                        setStatus(`Reopened ${state.fileName} with your last view, selection and hidden objects restored. The agent can edit it live.`);
+                    }
+                    catch {
+                        // persistence is best-effort; the panel still works without it
+                    }
+                }
+                void restoreLastPanel();
                 // ---------- live agent edits (v2): poll the gateway journal ----------
                 let currentModelId = "";
                 let syncCursor = 0;
@@ -849,16 +959,25 @@ export default defineControlUiPlugin({
                         if (commands.length === 0)
                             return;
                         replayMode = isReplay;
-                        for (const command of commands)
+                        for (const command of commands) {
+                            if (command.kind === "capture") {
+                                // the agent asked to see the user's current view: render and
+                                // submit it now (never during a load-time replay)
+                                if (!isReplay)
+                                    void captureView();
+                                continue;
+                            }
                             applyEditCommand(command);
+                        }
                         replayMode = false;
+                        const edits = commands.filter((command) => command.kind !== "capture").length;
                         if (isReplay) {
-                            setStatus(`Restored ${commands.length} previous agent edit${commands.length === 1 ? "" : "s"} from the journal.`);
+                            setStatus(`Restored ${edits} previous agent edit${edits === 1 ? "" : "s"} from the journal.`);
                             return;
                         }
                         view.classList.add("model3d-live-flash");
                         window.setTimeout(() => view.classList.remove("model3d-live-flash"), 700);
-                        setStatus(`Agent applied ${commands.length} edit${commands.length === 1 ? "" : "s"} live — Ctrl+Z undoes them.`);
+                        setStatus(`Agent applied ${edits} edit${edits === 1 ? "" : "s"} live — Ctrl+Z undoes them.`);
                     })
                         .catch(() => {
                         // registry unreachable: local edits keep working offline
@@ -877,6 +996,8 @@ export default defineControlUiPlugin({
                         disposed = true;
                         cancelAnimationFrame(rafId);
                         window.clearInterval(syncTimer);
+                        window.clearInterval(panelSaveTimer);
+                        savePanelState();
                         document.removeEventListener("keydown", onKeyDown);
                         resizeObserver.disconnect();
                         controls.dispose();

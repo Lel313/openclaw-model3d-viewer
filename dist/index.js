@@ -16,6 +16,48 @@ const UPLOAD_SESSION_TTL_MS = 10 * 60 * 1000;
 const MAX_UPLOAD_SESSIONS = 8;
 const MAX_SESSION_ACCUMULATED_MIB = 24;
 const uploadSessions = new Map();
+function panelPath(modelId) {
+    return path.join(stateRoot(), "panels", `${safeName(modelId)}.json`);
+}
+function writePanelState(modelId, state) {
+    ensureDirs();
+    const tmp = `${panelPath(modelId)}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(state));
+    fs.renameSync(tmp, panelPath(modelId));
+}
+function readLatestPanelState() {
+    const dir = path.join(stateRoot(), "panels");
+    let names = [];
+    try {
+        names = fs.readdirSync(dir);
+    }
+    catch {
+        return null;
+    }
+    let best = null;
+    for (const name of names) {
+        if (!name.endsWith(".json") || name.endsWith(".tmp"))
+            continue;
+        try {
+            const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+            if (typeof parsed?.savedAt !== "string" || !Array.isArray(parsed.cameraPosition))
+                continue;
+            const modelId = name.slice(0, -5);
+            if (!best || parsed.savedAt > best.state.savedAt)
+                best = { modelId, state: parsed };
+        }
+        catch {
+            // unreadable session file: skip
+        }
+    }
+    return best;
+}
+const FETCH_CHUNK_CHAR_LIMIT = 60_000;
+const CAPTURE_TIMEOUT_MS = 15_000;
+const CAPTURE_POLL_MS = 400;
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
 function pruneUploadSessions() {
     const now = Date.now();
     for (const [uploadId, session] of uploadSessions) {
@@ -77,6 +119,7 @@ function ensureDirs() {
     fs.mkdirSync(path.join(root, "snapshots"), { recursive: true });
     fs.mkdirSync(path.join(root, "models"), { recursive: true });
     fs.mkdirSync(path.join(root, "edits"), { recursive: true });
+    fs.mkdirSync(path.join(root, "panels"), { recursive: true });
 }
 function readRegistry() {
     try {
@@ -342,6 +385,76 @@ export default defineFeaturePlugin({
                 const start = Math.max(input.cursor, journal.firstIndex);
                 const commands = journal.commands.slice(start - journal.firstIndex);
                 return { ok: true, exists: true, revision: journal.revision, firstIndex: journal.firstIndex, commands };
+            },
+            "model.panel.save": (input) => {
+                writePanelState(input.modelId, input.state);
+                return { ok: true, modelId: input.modelId };
+            },
+            "model.panel.last": () => {
+                const latest = readLatestPanelState();
+                if (!latest) {
+                    return { found: false, message: "No viewer session saved yet." };
+                }
+                return { found: true, modelId: latest.modelId, state: latest.state };
+            },
+            "model.fetch": (input) => {
+                const registry = readRegistry();
+                const entry = registry.models.find((m) => m.id === input.modelId);
+                if (!entry || !entry.stored || !entry.filePath || !fs.existsSync(entry.filePath)) {
+                    return {
+                        ok: false,
+                        modelId: input.modelId,
+                        dataBase64: "",
+                        chunkCount: 0,
+                        done: true,
+                        error: "Model bytes are not stored on this server. Open the file in a viewer panel so it is stored, or use « Store on server ».",
+                    };
+                }
+                const base64 = fs.readFileSync(entry.filePath).toString("base64");
+                const chunkCount = Math.ceil(base64.length / FETCH_CHUNK_CHAR_LIMIT) || 1;
+                const dataBase64 = base64.slice(input.chunkIndex * FETCH_CHUNK_CHAR_LIMIT, (input.chunkIndex + 1) * FETCH_CHUNK_CHAR_LIMIT);
+                return { ok: true, modelId: input.modelId, dataBase64, chunkCount, done: input.chunkIndex >= chunkCount - 1 };
+            },
+            "model.capture": async (input) => {
+                const registry = readRegistry();
+                const target = input.modelId
+                    ? registry.models.find((m) => m.id === input.modelId)
+                    : [...registry.models].sort((a, b) => a.openedAt.localeCompare(b.openedAt)).at(-1);
+                if (!target) {
+                    return { ok: false, message: "No 3D model registered yet. Open one in the 3D Viewer panel first." };
+                }
+                const before = new Set(target.snapshotIds);
+                // queue the capture command in the journal; the open panel polls it
+                const journal = readJournal(target.id) ?? { version: 1, revision: 0, firstIndex: 0, commands: [] };
+                journal.commands.push({ kind: "capture" });
+                journal.revision = journal.firstIndex + journal.commands.length;
+                writeJournal(target.id, journal);
+                const deadline = Date.now() + CAPTURE_TIMEOUT_MS;
+                for (;;) {
+                    await sleep(CAPTURE_POLL_MS);
+                    const fresh = readRegistry();
+                    const entry = fresh.models.find((m) => m.id === target.id);
+                    const newIds = entry ? entry.snapshotIds.filter((id) => !before.has(id)) : [];
+                    if (newIds.length > 0) {
+                        const lastSnapshot = newIds.at(-1);
+                        const pngPath = path.join(stateRoot(), "snapshots", `${lastSnapshot}.png`);
+                        let metadata;
+                        try {
+                            metadata = JSON.parse(fs.readFileSync(path.join(stateRoot(), "snapshots", `${lastSnapshot}.json`), "utf8"));
+                        }
+                        catch {
+                            // snapshot without metadata: still return the path
+                        }
+                        return { ok: true, modelId: target.id, snapshotPath: pngPath, ...(metadata ? { metadata } : {}) };
+                    }
+                    if (Date.now() > deadline) {
+                        return {
+                            ok: false,
+                            modelId: target.id,
+                            message: "No open 3D Viewer panel responded to the capture request within 15 s. Reopen the model in the panel (it restores automatically) and ask again.",
+                        };
+                    }
+                }
             },
             "model.remove": (input) => {
                 const registry = readRegistry();
