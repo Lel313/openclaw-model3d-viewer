@@ -153,7 +153,10 @@ After a backend-only reload, `openclaw plugins reload model3d --wait` also works
 ```sh
 npm run build     # esbuild bundles for node + browser
 npm run validate  # openclaw plugins validate --json
+npm run clean     # drop stale dist/control-ui/<hash> bundles (build only keeps the referenced one)
 ```
+
+`openclaw plugins build` writes a new content-hashed bundle under `dist/control-ui/` on each build but does not remove the older ones, so run `npm run clean` after building (or before packing) to keep the repo and published package slim — each stale copy embeds a full Three.js bundle.
 
 ## Contributors
 

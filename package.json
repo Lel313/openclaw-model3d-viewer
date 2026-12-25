@@ -1,6 +1,6 @@
 {
   "name": "@lel313/model3d",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "type": "module",
   "private": true,
   "repository": {
@@ -10,7 +10,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && openclaw plugins build",
     "validate": "openclaw plugins validate --json",
-    "pack": "openclaw plugins pack --json"
+    "pack": "openclaw plugins pack --json",
+    "clean": "node scripts/clean-dist.mjs"
   },
   "files": [
     "dist",

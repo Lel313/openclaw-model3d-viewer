@@ -4,5 +4,6 @@ demo/model3d-tour.mp4
 demo/srv.err.log
 demo/srv.out.log
 *.tmp
+*.tgz
 .DS_Store
 reports/
